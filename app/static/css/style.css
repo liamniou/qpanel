@@ -28,6 +28,7 @@
   --sidebar-border: oklch(0.275 0 0);
   --success: oklch(0.723 0.219 149.579);
   --warning: oklch(0.795 0.184 86.047);
+  --orange: oklch(0.75 0.183 55.934);
   --info: oklch(0.707 0.165 254.624);
   --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
@@ -182,6 +183,8 @@ hr { border-color: var(--border); opacity: 1; }
 .stat-label { font-size: 0.875rem; font-weight: 500; color: var(--muted-foreground); display: flex; justify-content: space-between; align-items: center; }
 .stat-value { font-size: 1.5rem; font-weight: 700; margin-top: 0.25rem; }
 .stat-hint { font-size: 0.75rem; color: var(--muted-foreground); }
+.stat-value.stat-orange { color: var(--orange); }
+.stat-value.stat-danger { color: var(--destructive); }
 
 /* Setting rows: label + description on the left, control on the right */
 .setting-row {

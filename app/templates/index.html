@@ -27,7 +27,8 @@
         <div class="col-6 col-lg-3">
             <div class="card stat-card h-100"><div class="card-body">
                 <div class="stat-label">Orphaned files <i class="bi bi-file-earmark-x"></i></div>
-                <div class="stat-value">{{ orphaned_count }}</div>
+                {% set orphaned_level = 'stat-danger' if orphaned_count > 50 else ('stat-orange' if orphaned_count > 0 else '') %}
+                <div class="stat-value {{ orphaned_level }}">{{ orphaned_count }}</div>
                 <div class="stat-hint"><a href="{{ url_for('activity', _anchor='orphaned') }}">View results</a></div>
             </div></div>
         </div>
