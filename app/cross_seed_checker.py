@@ -8,6 +8,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(
 logger = logging.getLogger(__name__)
 
 
+def _is_paused(state: str) -> bool:
+    # qBittorrent 5.0 renamed pausedUP/pausedDL to stoppedUP/stoppedDL.
+    return state.lower().startswith(('paused', 'stopped'))
+
+
 def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
     """
     Checks for and pauses cross-seeded torrents on a single qBittorrent instance.
@@ -25,11 +30,11 @@ def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
         if torrents is None:
             torrents = get_all_torrents(client)
         # Get names of all torrents that are in any paused state.
-        paused_torrent_names = {t.name for t in torrents if 'paused' in t.state.lower()}
+        paused_torrent_names = {t.name for t in torrents if _is_paused(t.state)}
 
         for torrent in torrents:
             # If a torrent has the same name as a paused one, and is not itself paused, pause it.
-            if torrent.name in paused_torrent_names and 'paused' not in torrent.state.lower():
+            if torrent.name in paused_torrent_names and not _is_paused(torrent.state):
                 client.torrents_pause(torrent_hashes=torrent.hash)
 
                 # Get tracker and format message first

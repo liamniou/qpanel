@@ -154,7 +154,7 @@ TORRENT_LIMIT_ATTRS = {
     'max_download_speed': 'dl_limit',
 }
 
-# qBittorrent 5.3+ (Web API 2.16) rejects setShareLimits without these; "Default" keeps the global behaviour.
+# qBittorrent 5.2+ rejects setShareLimits without these (older versions ignore them); "Default" keeps the global behaviour.
 SHARE_LIMIT_DEFAULTS = {'share_limit_action': 'Default', 'share_limits_mode': 'Default'}
 
 
