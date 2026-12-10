@@ -154,6 +154,9 @@ TORRENT_LIMIT_ATTRS = {
     'max_download_speed': 'dl_limit',
 }
 
+# qBittorrent 5.3+ (Web API 2.16) rejects setShareLimits without these; "Default" keeps the global behaviour.
+SHARE_LIMIT_DEFAULTS = {'share_limit_action': 'Default', 'share_limits_mode': 'Default'}
+
 
 def rule_matches(rule, torrent, get_tracker_urls) -> bool:
     """True if ANY of the rule's comma-separated values matches the torrent's tags/trackers/category."""
@@ -254,7 +257,8 @@ def apply_rules_for_instance(instance, client, torrents):
                 torrent_hashes=torrent.hash,
                 ratio_limit=effective.get('share_limit_ratio', -2),
                 seeding_time_limit=effective.get('share_limit_time', -2),
-                inactive_seeding_time_limit=-2
+                inactive_seeding_time_limit=-2,
+                **SHARE_LIMIT_DEFAULTS,
             )
 
         if 'max_upload_speed' in effective:
@@ -357,7 +361,8 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                         torrent_hashes=torrent.hash,
                         ratio_limit=-1,  # Use global settings
                         seeding_time_limit=-1,  # Use global settings
-                        inactive_seeding_time_limit=-1  # Use global settings
+                        inactive_seeding_time_limit=-1,  # Use global settings
+                        **SHARE_LIMIT_DEFAULTS,
                     )
                     logger.info(f"Reset share limits for '{torrent.name}' to global settings.")
                     
@@ -481,7 +486,8 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
                     torrent_hashes=torrent.hash,
                     ratio_limit=-1,  # Use global settings
                     seeding_time_limit=-1,  # Use global settings
-                    inactive_seeding_time_limit=-1  # Use global settings
+                    inactive_seeding_time_limit=-1,  # Use global settings
+                    **SHARE_LIMIT_DEFAULTS,
                 )
                 logger.info(f"Reset share limits for '{torrent.name}' to global settings.")
                 
