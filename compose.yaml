@@ -1,7 +1,7 @@
 services:
   qpanel:
     # build: .
-    image: ghcr.io/liamniou/qpanel:sha-7212c3d
+    image: ghcr.io/liamniou/qpanel:sha-a55dec2
     container_name: qpanel
     ports:
       - "${FLASK_PORT:-5001}:5001"
