@@ -11,15 +11,61 @@
         <p>Loading qBittorrent data...</p>
     </div>
 
-    {% call page_header('Rules', 'Reusable seeding and speed limits. Assign and order them in each instance\'s Rules section.') %}
+    {% call page_header('Rules', 'Reusable seeding and speed limits. Assign them on each instance\'s page and set the order each instance runs them in under Priority.') %}
         <small id="data-timestamp" class="text-muted align-self-center"></small>
         <button id="refresh-button" class="btn btn-outline-secondary" onclick="refreshRuleOptions()"><i class="bi bi-arrow-clockwise"></i>Refresh trackers &amp; tags</button>
     {% endcall %}
 
     <div class="card mb-4">
         <div class="card-header">
+            <h3 class="card-title">Priority</h3>
+            <p class="card-description">Each instance runs its assigned rules from top to bottom. Every matching rule applies and a lower rule overrides limits set by a higher one; a rule marked <span class="badge bg-warning">Stop</span> ends the chain for torrents it matches. Drag rules to re-arrange them; changes are saved right away.</p>
+        </div>
+        <div class="card-body">
+        {% if instances %}
+            <div class="row g-3">
+                {% for instance in instances %}
+                <div class="col-xl-6">
+                    <div class="priority-group" data-order-url="{{ url_for('set_instance_rule_order', instance_id=instance.id) }}">
+                        <div class="priority-group-header">
+                            <a href="{{ url_for('edit_instance', instance_id=instance.id, _anchor='rules') }}" title="Assign or remove rules">{{ instance.name }}</a>
+                            <small class="priority-status text-muted" aria-live="polite"></small>
+                        </div>
+                        {% if instance.rules %}
+                        <ol class="priority-list">
+                            {% for rule in instance.rules %}
+                            <li class="priority-item" data-rule-id="{{ rule.id }}">
+                                <span class="priority-handle" title="Drag to re-arrange"><i class="bi bi-grip-vertical"></i></span>
+                                <span class="priority-position text-muted">{{ loop.index }}</span>
+                                <div class="priority-body">
+                                    <div class="priority-name">{{ rule.name }}</div>
+                                    <div class="priority-condition text-muted" title="{{ rule.condition_value }}">If {{ rule.condition_type }} is {{ rule.condition_value }}</div>
+                                    <div>{{ rule_limits(rule) }}</div>
+                                </div>
+                                <div class="priority-move">
+                                    <button type="button" class="btn btn-ghost btn-sm px-1" data-move="up" title="Move up" aria-label="Move {{ rule.name }} up"><i class="bi bi-arrow-up"></i></button>
+                                    <button type="button" class="btn btn-ghost btn-sm px-1" data-move="down" title="Move down" aria-label="Move {{ rule.name }} down"><i class="bi bi-arrow-down"></i></button>
+                                </div>
+                            </li>
+                            {% endfor %}
+                        </ol>
+                        {% else %}
+                        <p class="text-muted mb-0">No rules assigned. <a href="{{ url_for('edit_instance', instance_id=instance.id, _anchor='rules') }}">Assign rules</a></p>
+                        {% endif %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <div class="empty-state"><i class="bi bi-hdd-stack"></i>Add a qBittorrent instance to assign rules to it.</div>
+        {% endif %}
+        </div>
+    </div>
+
+    <div class="card mb-4">
+        <div class="card-header">
             <h3 class="card-title">Existing rules</h3>
-            <p class="card-description">Each instance runs its assigned rules top to bottom in its own order. Every matching rule applies and a later rule overrides limits set by an earlier one; a rule marked <span class="badge bg-warning">Stop</span> ends the chain for torrents it matches.</p>
+            <p class="card-description">All rules, whether or not they are assigned to an instance.</p>
         </div>
         <div class="card-body px-0 pb-2">
     {% if rules %}
@@ -274,6 +320,95 @@
 </script>
 
 <style>
+    /* Priority lists */
+    .priority-group {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 0.75rem;
+        height: 100%;
+    }
+
+    .priority-group-header {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 0.5rem;
+        font-weight: 600;
+        margin-bottom: 0.5rem;
+        padding: 0 0.25rem;
+    }
+
+    .priority-group-header a {
+        color: var(--foreground);
+        text-decoration: none;
+    }
+
+    .priority-group-header a:hover {
+        text-decoration: underline;
+    }
+
+    .priority-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+    }
+
+    .priority-item {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.5rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--card);
+    }
+
+    .priority-item + .priority-item {
+        margin-top: 0.375rem;
+    }
+
+    .priority-handle {
+        cursor: grab;
+        color: var(--muted-foreground);
+        padding: 0.25rem;
+        touch-action: none;
+    }
+
+    .priority-position {
+        min-width: 1.25rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .priority-body {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .priority-name {
+        font-weight: 500;
+    }
+
+    .priority-condition {
+        font-size: 0.8125rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .priority-move {
+        display: flex;
+        flex-direction: column;
+    }
+
+    .priority-move .btn:disabled {
+        visibility: hidden;
+    }
+
+    .priority-ghost {
+        opacity: 0.4;
+    }
+
     /* Multi-select dropdown styles */
     .multi-select-dropdown {
         position: relative;
@@ -352,4 +487,80 @@
         user-select: none;
     }
 </style>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.7/Sortable.min.js"></script>
+<script>
+    // Priority lists: dragging a rule (or its arrows) re-arranges the instance's rules and saves the new order.
+    document.querySelectorAll('.priority-group').forEach(function (group) {
+        const list = group.querySelector('.priority-list');
+        if (!list) return;
+        const status = group.querySelector('.priority-status');
+        const currentOrder = () => Array.from(list.children, item => Number(item.dataset.ruleId));
+        let saved = currentOrder();
+        let queue = Promise.resolve();
+
+        function renumber() {
+            Array.from(list.children).forEach(function (item, index) {
+                item.querySelector('.priority-position').textContent = index + 1;
+                item.querySelector('[data-move="up"]').disabled = index === 0;
+                item.querySelector('[data-move="down"]').disabled = index === list.children.length - 1;
+            });
+        }
+
+        function showStatus(text, isError) {
+            status.textContent = text;
+            status.classList.toggle('text-danger', !!isError);
+            status.classList.toggle('text-muted', !isError);
+        }
+
+        async function send(order) {
+            const response = await fetch(group.dataset.orderUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ rule_ids: order }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.message || 'Could not save the order.');
+        }
+
+        // Saves run one after another, so a quick series of moves can't be stored out of order.
+        function save() {
+            renumber();
+            queue = queue.then(async function () {
+                const order = currentOrder();
+                if (order.join() === saved.join()) return;
+                showStatus('Saving…');
+                try {
+                    await send(order);
+                    saved = order;
+                    showStatus('Saved');
+                    setTimeout(() => { if (status.textContent === 'Saved') showStatus(''); }, 2000);
+                } catch (error) {
+                    showStatus(error.message, true);
+                    saved.forEach(function (id) {
+                        const item = list.querySelector(`[data-rule-id="${id}"]`);
+                        if (item) list.appendChild(item);
+                    });
+                    renumber();
+                }
+            });
+        }
+
+        Sortable.create(list, { handle: '.priority-handle', animation: 150, ghostClass: 'priority-ghost', onEnd: save });
+
+        list.addEventListener('click', function (e) {
+            const button = e.target.closest('[data-move]');
+            if (!button) return;
+            const item = button.closest('.priority-item');
+            if (button.dataset.move === 'up' && item.previousElementSibling) list.insertBefore(item, item.previousElementSibling);
+            if (button.dataset.move === 'down' && item.nextElementSibling) list.insertBefore(item.nextElementSibling, item);
+            save();
+            if (!button.disabled) button.focus();
+        });
+
+        renumber();
+    });
+</script>
 {% endblock %} 

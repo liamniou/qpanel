@@ -1,4 +1,5 @@
 import logging
+import metrics
 from app import db, Instance, TelegramMessage, ActionLog, load_settings
 from notifications import send_notification
 from qbt_client import get_client, get_all_torrents
@@ -36,6 +37,7 @@ def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
             # If a torrent has the same name as a paused one, and is not itself paused, pause it.
             if torrent.name in paused_torrent_names and not _is_paused(torrent.state):
                 client.torrents_pause(torrent_hashes=torrent.hash)
+                metrics.count_action(instance.name, 'cross_seed_paused')
 
                 # Get tracker and format message first
                 http_tracker = next((t.url for t in torrent.trackers if t.url.startswith('http')), 'N/A')

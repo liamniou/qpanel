@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
+from flask import Flask, render_template, request, redirect, url_for, flash, jsonify, Response
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 import uuid
@@ -6,6 +6,7 @@ import time
 import json
 import os
 from urllib.parse import urlparse
+import metrics
 from qbt_client import get_client, get_all_torrents
 from apscheduler.schedulers.background import BackgroundScheduler
 from datetime import datetime, timedelta
@@ -202,27 +203,45 @@ def remove_rule_from_instance(instance_id, rule_id):
 
     return redirect(url_for('edit_instance', instance_id=instance.id, _anchor='rules'))
 
-@app.route('/instances/<int:instance_id>/rules/<int:rule_id>/move/<direction>', methods=['POST'])
-def move_instance_rule(instance_id, rule_id, direction):
-    instance = Instance.query.get_or_404(instance_id)
-    rule_ids = db.session.execute(
+def _assigned_rule_ids(instance):
+    """Rule ids assigned to the instance, in its evaluation order."""
+    return db.session.execute(
         db.select(instance_rules.c.rule_id)
         .where(instance_rules.c.instance_id == instance.id)
         .order_by(instance_rules.c.position, instance_rules.c.rule_id)
     ).scalars().all()
+
+def _save_rule_order(instance, rule_ids):
+    for position, rule_id in enumerate(rule_ids, start=1):
+        db.session.execute(
+            instance_rules.update()
+            .where(instance_rules.c.instance_id == instance.id, instance_rules.c.rule_id == rule_id)
+            .values(position=position)
+        )
+    db.session.commit()
+
+@app.route('/instances/<int:instance_id>/rules/<int:rule_id>/move/<direction>', methods=['POST'])
+def move_instance_rule(instance_id, rule_id, direction):
+    instance = Instance.query.get_or_404(instance_id)
+    rule_ids = _assigned_rule_ids(instance)
     if rule_id in rule_ids and direction in ('up', 'down'):
         index = rule_ids.index(rule_id)
         target = index - 1 if direction == 'up' else index + 1
         if 0 <= target < len(rule_ids):
             rule_ids[index], rule_ids[target] = rule_ids[target], rule_ids[index]
-        for position, rid in enumerate(rule_ids, start=1):
-            db.session.execute(
-                instance_rules.update()
-                .where(instance_rules.c.instance_id == instance.id, instance_rules.c.rule_id == rid)
-                .values(position=position)
-            )
-        db.session.commit()
+        _save_rule_order(instance, rule_ids)
     return redirect(url_for('edit_instance', instance_id=instance.id, _anchor='rules'))
+
+@app.route('/instances/<int:instance_id>/rules/order', methods=['POST'])
+def set_instance_rule_order(instance_id):
+    """Saves an instance's rule order from the Rules page: JSON {"rule_ids": [first, second, ...]}."""
+    instance = Instance.query.get_or_404(instance_id)
+    rule_ids = (request.get_json(silent=True) or {}).get('rule_ids')
+    valid = isinstance(rule_ids, list) and all(type(rule_id) is int for rule_id in rule_ids)
+    if not valid or sorted(rule_ids) != sorted(_assigned_rule_ids(instance)):
+        return jsonify({'status': 'error', 'message': f"The rules assigned to '{instance.name}' have changed. Reload the page and try again."}), 409
+    _save_rule_order(instance, rule_ids)
+    return jsonify({'status': 'success'})
 
 LOGS_PER_PAGE = 100
 ACTIVITY_TABS = ('logs', 'orphaned')
@@ -394,6 +413,21 @@ def test_arr_instance(arr_id):
         return jsonify({'status': 'success', 'message': f"{status.get('appName', arr.arr_type)} v{status.get('version', '?')}"})
     except Exception as e:
         return jsonify({'status': 'error', 'message': f"Connection to '{arr.name}' failed: {e}"})
+
+@app.route('/metrics')
+def metrics_endpoint():
+    """Prometheus metrics."""
+    instances = [{
+        'id': instance.id,
+        'name': instance.name,
+        'orphaned_scan_enabled': bool(instance.orphaned_scan_enabled),
+        'rules': [(rule.id, rule.name) for rule in instance.rules],
+    } for instance in Instance.query.order_by(Instance.name).all()]
+    orphans = {instance_id: (count, size or 0) for instance_id, count, size in db.session.execute(
+        db.select(OrphanedFile.instance_id, db.func.count(OrphanedFile.id), db.func.sum(OrphanedFile.file_size))
+        .group_by(OrphanedFile.instance_id)
+    ).all()}
+    return Response(metrics.render(instances, orphans, INSTANCE_STATUS_CACHE), content_type=metrics.CONTENT_TYPE)
 
 def group_orphaned_files_by_directory(orphaned_files):
     """
@@ -862,7 +896,7 @@ def rules():
         return redirect(url_for('rules'))
     
     rules = Rule.query.order_by(Rule.name).all()
-    return render_template('rules.html', rules=rules)
+    return render_template('rules.html', rules=rules, instances=Instance.query.order_by(Instance.name).all())
 
 @app.route('/rules/edit/<rule_id>', methods=['GET', 'POST'])
 def edit_rule(rule_id):

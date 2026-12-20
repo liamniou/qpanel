@@ -1,5 +1,6 @@
 from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, TrackerSeedTime, record_instance_status
 from qbt_client import get_client, get_all_torrents
+import metrics
 from flask import flash
 import logging
 import traceback
@@ -26,6 +27,7 @@ def run_all_jobs():
     
     with app.app_context():
         logger.info("=== Starting unified scheduler cycle ===")
+        timer = metrics.CycleTimer()
         
         all_instances = Instance.query.all()
         
@@ -47,13 +49,18 @@ def run_all_jobs():
                         'instance': instance
                     }
                     record_instance_status(instance.id, {'status': 'Online', 'version': version})
+                    metrics.record_torrents(instance.id, torrents)
+                    metrics.init_actions(instance.name)
                     logger.info(f"Fetched {len(torrents)} torrents from '{instance.name}'")
                 else:
                     record_instance_status(instance.id, {'status': 'Offline', 'error': 'Could not connect.'})
+                    metrics.record_torrents(instance.id, None)
                     logger.warning(f"Could not connect to instance '{instance.name}'")
             except Exception as e:
                 record_instance_status(instance.id, {'status': 'Offline', 'error': str(e)})
+                metrics.record_torrents(instance.id, None)
                 logger.error(f"Error fetching torrents from '{instance.name}': {e}")
+        timer.lap('fetch')
         
         # Phase 2: Run tag_unregistered_torrents
         logger.info("Phase 2: Checking for unregistered torrents...")
@@ -70,6 +77,7 @@ def run_all_jobs():
                 except Exception as e:
                     logger.error(f"Error in tag_unregistered_torrents for '{instance.name}': {e}")
                     db.session.rollback()
+        timer.lap('unregistered')
         
         # Phase 3: Run tag_torrents_with_no_hard_links
         logger.info("Phase 3: Checking for torrents with no hard links...")
@@ -91,6 +99,7 @@ def run_all_jobs():
                 except Exception as e:
                     logger.error(f"Error in tag_torrents_with_no_hard_links for '{instance.name}': {e}")
                     db.session.rollback()
+        timer.lap('nohl')
         
         # Phase 3b: Clear category for arr downloads rejected as "Not a Custom Format upgrade"
         logger.info("Phase 3b: Checking arr queues for 'Not a Custom Format upgrade' downloads...")
@@ -100,6 +109,7 @@ def run_all_jobs():
         except Exception as e:
             logger.error(f"Error in clear_category_for_cf_not_upgrade: {e}")
             db.session.rollback()
+        timer.lap('arr_categories')
         
         # Phase 4: Apply rules
         logger.info("Phase 4: Applying rules...")
@@ -116,6 +126,7 @@ def run_all_jobs():
                 except Exception as e:
                     logger.error(f"Error in apply_rules for '{instance.name}': {e}")
                     db.session.rollback()
+        timer.lap('rules')
         
         # Phase 5: Pause cross-seeded torrents
         logger.info("Phase 5: Checking for cross-seeded torrents...")
@@ -130,6 +141,7 @@ def run_all_jobs():
                     )
                 except Exception as e:
                     logger.error(f"Error in pause_cross_seeded_torrents for '{instance.name}': {e}")
+        timer.lap('cross_seed')
         
         # Phase 6: Detect orphaned files (uses cached torrent data)
         logger.info("Phase 6: Detecting orphaned files...")
@@ -138,12 +150,14 @@ def run_all_jobs():
         except Exception as e:
             logger.error(f"Error in detect_orphaned_files: {e}")
             db.session.rollback()
+        timer.lap('orphaned')
         
         # Cleanup: Clear cache and force garbage collection
         logger.info("Cleanup: Releasing memory...")
         instance_cache.clear()
         gc.collect()
         
+        timer.finish()
         logger.info("=== Unified scheduler cycle complete ===")
 
 
@@ -249,6 +263,7 @@ def apply_rules_for_instance(instance, client, torrents):
     if not rules:
         return
     seed_times = load_tracker_seed_times() if any(rule.use_tracker_seed_time for rule in rules) else {}
+    matches = {rule.id: 0 for rule in rules}
 
     for torrent in torrents:
         tracker_urls = None
@@ -261,6 +276,8 @@ def apply_rules_for_instance(instance, client, torrents):
             return tracker_urls
 
         matched, effective = resolve_rules_for_torrent(rules, torrent, get_tracker_urls, seed_times)
+        for rule in matched:
+            matches[rule.id] += 1
         if not effective:
             continue
 
@@ -306,6 +323,9 @@ def apply_rules_for_instance(instance, client, torrents):
         label = "rule" if len(matched) == 1 else "rules"
         log_entry = ActionLog(instance_id=instance.id, action=f"Applied {label} {rule_names} to '{torrent.name}'", details=", ".join(details_parts))
         db.session.add(log_entry)
+        metrics.count_action(instance.name, 'rule_applied')
+
+    metrics.record_rule_matches(instance.id, matches)
 
 def get_arr_import_blocked_hashes() -> Optional[Set[str]]:
     """
@@ -379,6 +399,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
             if has_hard_link:
                 if has_noHL_tag:
                     client.torrents_remove_tags(tags='noHL', torrent_hashes=torrent.hash)
+                    metrics.count_action(instance.name, 'nohl_untagged')
                     logger.info(f"Removed 'noHL' tag from '{torrent.name}' as it now has hard links.")
                     
                     # Reset share limits to global settings when noHL tag is removed
@@ -410,6 +431,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                                 logger.info(f"Not tagging '{torrent.name}' with 'noHL': it is awaiting import in Sonarr/Radarr.")
                                 continue
                             client.torrents_add_tags(tags='noHL', torrent_hashes=torrent.hash)
+                            metrics.count_action(instance.name, 'nohl_tagged')
                             logger.info(f"Added 'noHL' tag to '{torrent.name}' as it has no hard links and was completed over an hour ago.")
 
                             # Remove specified categories when noHL tag is set
@@ -418,6 +440,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                                 current_category = torrent.category.strip() if torrent.category else ''
                                 if current_category in categories_to_remove:
                                     client.torrents_set_category(category='', torrent_hashes=torrent.hash)
+                                    metrics.count_action(instance.name, 'category_removed')
                                     logger.info(f"Removed category '{current_category}' from '{torrent.name}' after noHL tag was set.")
         
     except Exception as e:
@@ -454,6 +477,7 @@ def clear_category_for_cf_not_upgrade(instance_cache):
                 except Exception as e:
                     logger.error(f"Failed to clear category for '{torrent.name}' on '{instance.name}': {e}")
                     continue
+                metrics.count_action(instance.name, 'category_removed')
                 logger.info(f"Removed category '{old_category}' from '{torrent.name}' on '{instance.name}' ({arr.name}: not a Custom Format upgrade).")
                 db.session.add(ActionLog(
                     instance_id=instance.id,
@@ -491,6 +515,7 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
         if is_unregistered:
             if not has_unregistered_tag:
                 client.torrents_add_tags(tags='unregistered', torrent_hashes=torrent.hash)
+                metrics.count_action(instance.name, 'unregistered_tagged')
                 logger.info(f"Tagged '{torrent.name}' as unregistered on {instance.name}.")
                 log_entry = ActionLog(instance_id=instance.id, action=f"Tagged '{torrent.name}' as unregistered", details=f"Tracker status: {offending_msg}")
                 db.session.add(log_entry)
@@ -504,6 +529,7 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
         else:
             if has_unregistered_tag:
                 client.torrents_remove_tags(tags='unregistered', torrent_hashes=torrent.hash)
+                metrics.count_action(instance.name, 'unregistered_untagged')
                 logger.info(f"Removed 'unregistered' tag from '{torrent.name}' on {instance.name}.")
                 
                 # Reset share limits to global settings when unregistered tag is removed

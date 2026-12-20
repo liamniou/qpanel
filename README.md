@@ -51,6 +51,23 @@ The tool can:
 All configuration is done through the web interface:
 
 - **Instances** – your qBittorrent clients and the Sonarr/Radarr instances qPanel talks to. Each qBittorrent instance has its own page with sections for *Connection*, *Download paths*, *Hard links (noHL)*, *Torrent hygiene* (cross-seed pausing, unregistered tagging), *Orphaned files* and *Rules* (assign rules to the instance).
-- **Rules** – reusable seeding/speed limits, matched by tracker, tag or category (exact category name). Each instance runs its assigned rules top to bottom in its own order (reorder them with the arrows in the instance's *Rules* section): every matching rule applies, a later rule overrides limits set by an earlier one, and a rule with **Stop processing other rules** ends the chain for torrents it matches (leave its limits empty for a pure "stop" rule, which also excludes matching torrents from automatic `noHL` tagging). With **Use tracker seed time**, a rule sets the seeding time limit to the seed time of the torrent's tracker from *Settings → Tracker seed times* (the longest if several of its trackers have one); its `Share Limit Time` then only applies to torrents whose trackers have no seed time. When the limit is reached, qBittorrent applies its share limit action (e.g. stops the torrent).
+- **Rules** – reusable seeding/speed limits, matched by tracker, tag or category (exact category name). Each instance runs its assigned rules top to bottom in its own order (drag them into order in the *Priority* section of the Rules page, or use the arrows in the instance's *Rules* section): every matching rule applies, a later rule overrides limits set by an earlier one, and a rule with **Stop processing other rules** ends the chain for torrents it matches (leave its limits empty for a pure "stop" rule, which also excludes matching torrents from automatic `noHL` tagging). With **Use tracker seed time**, a rule sets the seeding time limit to the seed time of the torrent's tracker from *Settings → Tracker seed times* (the longest if several of its trackers have one); its `Share Limit Time` then only applies to torrents whose trackers have no seed time. When the limit is reached, qBittorrent applies its share limit action (e.g. stops the torrent).
 - **Activity** – the action log and orphaned files found by the scanner.
 - **Settings** – scheduler interval, cache, notifications (Telegram/Discord), tracker seed times (one per tracker found on your qBittorrent instances, in days) and maintenance actions. 
+
+## Metrics
+
+qPanel serves Prometheus metrics on `/metrics` (e.g. `http://localhost:5000/metrics`). Per-instance metrics have a `qbit_instance` label with the instance's name in qPanel.
+
+| Metric | Description |
+|---|---|
+| `qpanel_orphaned_files`, `qpanel_orphaned_files_size_bytes` | Orphaned files found by the last scan and their total size (instances with the scan enabled) |
+| `qpanel_instance_up` | `1` if qPanel reached the qBittorrent instance on its last check |
+| `qpanel_torrents` | Torrents on the instance |
+| `qpanel_tagged_torrents`, `qpanel_tagged_torrents_size_bytes` | Torrents tagged `noHL` or `unregistered` (`tag` label) and their total size |
+| `qpanel_rule_matched_torrents` | Torrents each assigned rule (`rule` label) matched in the last scheduler cycle |
+| `qpanel_actions_total` | Changes qPanel made, by `action`: `rule_applied`, `nohl_tagged`, `nohl_untagged`, `unregistered_tagged`, `unregistered_untagged`, `cross_seed_paused`, `category_removed` |
+| `qpanel_scheduler_last_run_timestamp_seconds`, `qpanel_scheduler_last_run_duration_seconds`, `qpanel_scheduler_phase_duration_seconds` | When the last scheduler cycle finished, and how long it and each of its phases (`phase` label) took |
+
+Torrent and tag counts are taken at the start of each scheduler cycle.
+
