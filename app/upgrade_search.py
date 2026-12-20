@@ -392,7 +392,7 @@ def grab(candidate_id):
             if arr.arr_type == 'sonarr' and season is None:
                 _clear(arr, row.item_id, row.season_number)
                 raise UpgradeError(f"Season {row.season_number} of {row.title} isn't monitored anymore.", reload=True)
-            releases = arr_client.search_releases(arr, row.item_id, row.season_number)
+            releases = arr_client.search_releases(arr, row.item_id, row.season_number, guid=row.release_guid)
             match = next((r for r in releases if (r.get('guid'), r.get('indexerId')) == (row.release_guid, row.release_indexer_id)), None)
             if match is None or not match.get('approved'):
                 indexer = (row.release_indexer or 'The indexer').replace(' (Prowlarr)', '')

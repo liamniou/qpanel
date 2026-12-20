@@ -246,16 +246,31 @@ def edit_tags(arr, item_ids, tag_id, add=True):
             _raise_for_status(response)
 
 
-def search_releases(arr, item_id, season_number=None):
+def search_releases(arr, item_id, season_number=None, guid=None):
     """
-    Interactive search for a movie, or a season of a series: every release the indexers return,
-    with the arr's decision (approved/rejections), best first. Nothing is downloaded.
+    Interactive search for a movie, or a season of a series; nothing is downloaded. Returns the
+    releases the arr would accept, best first, plus the release with the given guid even if it isn't
+    accepted. A search can return hundreds of releases, so the response is streamed and the rest dropped.
     """
     if arr.arr_type == 'radarr':
         params = {'movieId': item_id}
     else:
         params = {'seriesId': item_id, 'seasonNumber': season_number}
-    return _get(arr, 'release', params=params, timeout=RELEASE_SEARCH_TIMEOUT) or []
+    with requests.get(_url(arr, 'release'), headers={'X-Api-Key': arr.api_key}, params=params,
+                      timeout=RELEASE_SEARCH_TIMEOUT, stream=True) as response:
+        _raise_for_status(response)
+        return [_slim_release(release) for release in _iter_json_array(response)
+                if release.get('approved') or (guid is not None and release.get('guid') == guid)]
+
+
+RELEASE_FIELDS = ('guid', 'indexerId', 'indexer', 'title', 'customFormatScore', 'size', 'seeders', 'publishDate', 'infoUrl',
+                  'approved', 'rejections', 'fullSeason', 'episodeNumbers', 'mappedEpisodeNumbers')
+
+
+def _slim_release(release):
+    slim = {key: release[key] for key in RELEASE_FIELDS if key in release}
+    slim['quality'] = {'quality': {'name': ((release.get('quality') or {}).get('quality') or {}).get('name')}}
+    return slim
 
 
 def grab_release(arr, guid, indexer_id, item_id):
