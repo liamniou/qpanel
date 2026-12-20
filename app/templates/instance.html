@@ -82,7 +82,7 @@
                     <div class="card">
                         <div class="card-header">
                             <h3 class="card-title">Hard links (noHL)</h3>
-                            <p class="card-description">Tags torrents whose files exist only in the download directory (not imported by Sonarr/Radarr) with <code>noHL</code>, one hour after completion.</p>
+                            <p class="card-description">Tags torrents whose files aren't hard linked outside qBittorrent (e.g. not imported by Sonarr/Radarr) with <code>noHL</code>, one hour after completion. Hard links between torrents, such as cross-seed link copies, don't count.</p>
                         </div>
                         <div class="card-body">
                             {{ switch_row('tag_nohardlinks', "Tag torrents that don't have hard links", "Adds the 'noHL' tag. Requires download paths.", values.tag_nohardlinks) }}

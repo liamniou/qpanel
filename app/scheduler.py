@@ -11,6 +11,7 @@ from app import TelegramMessage
 from datetime import datetime, timedelta
 from typing import Optional, Set, List, Tuple, Dict, Any
 from urllib.parse import urlparse
+from collections import defaultdict
 import re
 import gc
 
@@ -345,9 +346,30 @@ def get_arr_import_blocked_hashes() -> Optional[Set[str]]:
     return hashes
 
 
+def _torrent_file_links(instance, client, torrent):
+    """[(mapped path, (st_dev, st_ino), st_nlink)] for the torrent's files under the instance's download directory."""
+    links = []
+    for file_info in client.torrents_files(torrent_hash=torrent.hash):
+        # Construct the full path as qBittorrent sees it, then translate it to the path accessible by qPanel
+        qbt_full_path = os.path.join(torrent.save_path, file_info.name)
+        if not qbt_full_path.startswith(instance.qbt_download_dir):
+            continue
+        mapped_path = os.path.join(instance.mapped_download_dir, os.path.relpath(qbt_full_path, instance.qbt_download_dir))
+        try:
+            stat = os.stat(mapped_path)
+        except FileNotFoundError:
+            logger.debug(f"File not found: {mapped_path}. Skipping hard link check for this file.")
+            continue
+        links.append((mapped_path, (stat.st_dev, stat.st_ino), stat.st_nlink))
+    return links
+
+
 def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_blocked: Optional[Set[str]] = frozenset()):
     """
     Scheduled job to tag torrents with no hard links.
+
+    Only hard links outside qBittorrent (e.g. Sonarr/Radarr's library) count: links between the instance's own
+    torrent files, such as cross-seed link copies, don't keep a torrent from being tagged.
 
     Torrents whose hash is in arr_import_blocked are not tagged, since they are still waiting
     for (manual) import. arr_import_blocked=None means the arr state is unknown, so no new
@@ -363,6 +385,13 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
         rules = list(instance.rules)
         has_pure_stop_rule = any(is_pure_stop_rule(rule) for rule in rules)
 
+        files_by_torrent = {}
+        paths_by_inode = defaultdict(set)
+        for torrent in torrents:
+            files_by_torrent[torrent.hash] = _torrent_file_links(instance, client, torrent)
+            for path, inode, _ in files_by_torrent[torrent.hash]:
+                paths_by_inode[inode].add(path)
+
         for torrent in torrents:
             if has_pure_stop_rule:
                 stop_rule = matching_pure_stop_rule(rules, torrent)
@@ -370,27 +399,8 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                     logger.debug(f"Skipping no hard link check for '{torrent.name}': matched stop rule '{stop_rule.name}'.")
                     continue
 
-            has_hard_link = False
-            # Use torrent's save_path, which is what qBittorrent reports
-            torrent_save_path = torrent.save_path
-            
-            # Get the list of files for the torrent
-            files = client.torrents_files(torrent_hash=torrent.hash)
-
-            for file_info in files:
-                # Construct the full path as qBittorrent sees it
-                qbt_full_path = os.path.join(torrent_save_path, file_info.name)
-                
-                # Translate to the path accessible by qPanel
-                if qbt_full_path.startswith(instance.qbt_download_dir):
-                    mapped_path = os.path.join(instance.mapped_download_dir, os.path.relpath(qbt_full_path, instance.qbt_download_dir))
-                    
-                    try:
-                        if os.path.exists(mapped_path) and os.stat(mapped_path).st_nlink > 1:
-                            has_hard_link = True
-                            break  # A single hard-linked file is enough
-                    except FileNotFoundError:
-                        logger.debug(f"File not found: {mapped_path}. Skipping hard link check for this file.")
+            # A file is linked outside qBittorrent if it has more links than paths among this instance's torrents.
+            has_hard_link = any(nlink > len(paths_by_inode[inode]) for _, inode, nlink in files_by_torrent[torrent.hash])
 
             # Robustly check for and manage the 'noHL' tag
             current_tags = [t.strip() for t in torrent.tags.split(',') if t.strip()]
@@ -416,7 +426,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                     log_entry = ActionLog(
                         instance_id=instance.id,
                         action=f"Removed 'noHL' tag from '{torrent.name}'",
-                        details="Torrent now has hard links. Share limits reset to global settings."
+                        details="Torrent now has hard links outside qBittorrent. Share limits reset to global settings."
                     )
                     db.session.add(log_entry)
             else:
@@ -432,7 +442,8 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                                 continue
                             client.torrents_add_tags(tags='noHL', torrent_hashes=torrent.hash)
                             metrics.count_action(instance.name, 'nohl_tagged')
-                            logger.info(f"Added 'noHL' tag to '{torrent.name}' as it has no hard links and was completed over an hour ago.")
+                            logger.info(f"Added 'noHL' tag to '{torrent.name}' as it has no hard links outside qBittorrent and was completed over an hour ago.")
+                            details = "No hard links outside qBittorrent; completed over an hour ago."
 
                             # Remove specified categories when noHL tag is set
                             if instance.remove_category_on_nohl_removal and instance.nohl_removal_categories:
@@ -442,6 +453,9 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                                     client.torrents_set_category(category='', torrent_hashes=torrent.hash)
                                     metrics.count_action(instance.name, 'category_removed')
                                     logger.info(f"Removed category '{current_category}' from '{torrent.name}' after noHL tag was set.")
+                                    details += f" Removed category '{current_category}'."
+
+                            db.session.add(ActionLog(instance_id=instance.id, action=f"Tagged '{torrent.name}' as noHL", details=details))
         
     except Exception as e:
         logger.error(f"Failed to check for no hard links for {instance.name}: {e}")
