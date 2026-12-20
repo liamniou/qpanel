@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import page_header, switch_row %}
 
-{% block title %}Edit Rule - qPanel{% endblock %}
+{% block title %}Edit seeding rule - qPanel{% endblock %}
 
 {% block content %}
     <div id="loading-overlay" class="loading-overlay" style="display: none;">
@@ -11,7 +11,7 @@
         <p>Loading qBittorrent data...</p>
     </div>
 
-    {{ page_header(rule.name, 'Edit rule') }}
+    {{ page_header(rule.name, 'Edit seeding rule') }}
 
     <form method="post" action="{{ url_for('edit_rule', rule_id=rule.id) }}">
         <div class="card">

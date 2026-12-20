@@ -13,7 +13,7 @@
     {% set groups = [
         ('Instance', [('connection', 'Connection', 'bi-plug'), ('paths', 'Download paths', 'bi-folder2')]),
         ('Automations', [('hardlinks', 'Hard links (noHL)', 'bi-link-45deg'), ('hygiene', 'Torrent hygiene', 'bi-stars'),
-                         ('orphaned', 'Orphaned files', 'bi-file-earmark-x'), ('rules', 'Rules', 'bi-sliders')]),
+                         ('orphaned', 'Orphaned files', 'bi-file-earmark-x'), ('rules', 'Seeding rules', 'bi-sliders')]),
     ] %}
 
     <div class="sectioned" data-sectioned="{{ active_tab }}" id="instance-sections">
@@ -156,15 +156,15 @@
                 </div>
             </form>
 
-            <!-- Rules (separate forms) -->
+            <!-- Seeding rules (separate forms) -->
             <section data-section-panel="rules">
                 <div class="card">
                     <div class="card-header with-actions">
                         <div>
-                            <h3 class="card-title">Rules</h3>
+                            <h3 class="card-title">Seeding rules</h3>
                             <p class="card-description">Run top to bottom on this instance. Every matching rule applies and a later rule overrides limits set by an earlier one; <span class="badge bg-warning">Stop</span> ends the chain for torrents it matches.</p>
                         </div>
-                        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('rules') }}"><i class="bi bi-sliders"></i>Manage rules</a>
+                        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('rules') }}"><i class="bi bi-sliders"></i>Manage seeding rules</a>
                     </div>
                     <div class="card-body">
                         {% if is_new %}

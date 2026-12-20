@@ -321,17 +321,6 @@ def move_instance_rule(instance_id, rule_id, direction):
         _save_rule_order(instance, rule_ids)
     return redirect(url_for('edit_instance', instance_id=instance.id, _anchor='rules'))
 
-@app.route('/instances/<int:instance_id>/rules/order', methods=['POST'])
-def set_instance_rule_order(instance_id):
-    """Saves an instance's rule order from the Rules page: JSON {"rule_ids": [first, second, ...]}."""
-    instance = Instance.query.get_or_404(instance_id)
-    rule_ids = (request.get_json(silent=True) or {}).get('rule_ids')
-    valid = isinstance(rule_ids, list) and all(type(rule_id) is int for rule_id in rule_ids)
-    if not valid or sorted(rule_ids) != sorted(_assigned_rule_ids(instance)):
-        return jsonify({'status': 'error', 'message': f"The rules assigned to '{instance.name}' have changed. Reload the page and try again."}), 409
-    _save_rule_order(instance, rule_ids)
-    return jsonify({'status': 'success'})
-
 LOGS_PER_PAGE = 100
 ACTIVITY_TABS = ('logs', 'orphaned')
 
@@ -1103,7 +1092,7 @@ def rules():
         return redirect(url_for('rules'))
     
     rules = Rule.query.order_by(Rule.name).all()
-    return render_template('rules.html', rules=rules, instances=Instance.query.order_by(Instance.name).all())
+    return render_template('rules.html', rules=rules)
 
 @app.route('/rules/edit/<rule_id>', methods=['GET', 'POST'])
 def edit_rule(rule_id):
