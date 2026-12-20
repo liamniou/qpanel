@@ -1,0 +1,339 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header, section_nav, switch_row %}
+
+{% block title %}Upgrades - qPanel{% endblock %}
+
+{% macro size(value) %}{{ value|filesizeformat(true) if value is not none else '—' }}{% endmacro %}
+{% macro score(value) %}{{ '{:,}'.format(value) if value is not none else '—' }}{% endmacro %}
+{% macro signed_score(value) %}{{ ('+' if value >= 0 else '−') ~ '{:,}'.format(value|abs) }}{% endmacro %}
+{% macro signed_size(value) %}{{ ('+' if value >= 0 else '−') ~ (value|abs|filesizeformat(true)) }}{% endmacro %}
+
+{% macro candidate_table(rows, mode, table_id) %}
+<div class="table-responsive">
+    <table class="table align-middle upgrade-table" id="{{ table_id }}">
+        <thead>
+            <tr><th>Title</th><th>Current</th><th>Better release</th></tr>
+        </thead>
+        <tbody>
+        {% for row in rows %}
+            {% set arr = row.arr_instance %}
+            <tr data-candidate-id="{{ row.id }}" data-section="{{ {'new': 'found', 'dismissed': 'dismissed', 'grabbed': 'grabbed'}[mode] }}" data-search="{{ (row.title ~ ' ' ~ row.release_title)|lower }}">
+                <td class="upgrade-title">
+                    <a href="{{ arr.url }}/{{ 'movie' if arr.arr_type == 'radarr' else 'series' }}/{{ row.title_slug }}" target="_blank" rel="noopener" class="fw-medium">{{ row.title }}</a>
+                    {% if row.season_number is not none %}<div class="text-muted small">{{ 'Specials' if row.season_number == 0 else 'Season ' ~ row.season_number }}</div>{% endif %}
+                    {% if arr_instances|length > 1 %}<div class="mt-1"><span class="badge badge-outline">{{ arr.name }}</span></div>{% endif %}
+                    <div class="log-time mt-1">{{ {'new': 'Found', 'dismissed': 'Dismissed', 'grabbed': 'Grabbed'}[mode] }} {{ (row.found_at if mode == 'new' else (row.status_at or row.found_at)).strftime('%Y-%m-%d %H:%M') }}</div>
+                </td>
+                <td class="text-nowrap">
+                    {% if not row.current_files %}
+                        <span class="badge bg-warning">{{ 'No file' if row.season_number is none else 'No files' }}</span>
+                    {% else %}
+                        <span class="badge badge-outline">{{ row.current_quality }}</span>
+                        <div class="small text-muted mt-1">
+                            {% if row.season_number is not none %}{{ row.current_files }} file{{ '' if row.current_files == 1 else 's' }}<br>lowest {% endif %}score {{ score(row.current_score) }}<br>{{ size(row.current_size) }}
+                        </div>
+                    {% endif %}
+                </td>
+                <td class="upgrade-release">
+                    <div class="font-mono small text-break-all">{{ row.release_title }}</div>
+                    <div class="chip-row mt-1">
+                        <span class="badge bg-success">{{ row.release_quality }}</span>
+                        {% if row.release_episodes %}<span class="badge badge-outline">{{ row.release_episodes }}</span>{% endif %}
+                        <span class="badge badge-outline" title="Custom format score">score {{ score(row.release_score) }}{% if row.current_files and row.current_score is not none and row.release_score is not none %} ({{ signed_score(row.release_score - row.current_score) }}){% endif %}</span>
+                        <span class="badge badge-outline" title="Size">{{ size(row.release_size) }}{% if row.current_files and row.current_size and row.release_size %} ({{ signed_size(row.release_size - row.current_size) }}){% endif %}</span>
+                        {% set indexer = (row.release_indexer or '?').replace(' (Prowlarr)', '') %}
+                        {% if row.release_info_url %}
+                            <a class="badge badge-outline text-decoration-none" href="{{ row.release_info_url }}" target="_blank" rel="noopener noreferrer" title="Open the release on the indexer">{{ indexer }}<i class="bi bi-box-arrow-up-right"></i></a>
+                        {% else %}
+                            <span class="badge badge-outline">{{ indexer }}</span>
+                        {% endif %}
+                        {% if row.release_seeders is not none %}<span class="badge badge-outline" title="Seeders"><i class="bi bi-arrow-up-short"></i>{{ row.release_seeders }}</span>{% endif %}
+                        {% if row.release_published %}<span class="badge badge-outline" title="Published {{ row.release_published.strftime('%Y-%m-%d') }}">{{ (now - row.release_published).days }}d old</span>{% endif %}
+                    </div>
+                    {% if row.other_approved %}<div class="small text-muted mt-1">{{ arr.name }} would also accept {{ row.other_approved }} other release{{ '' if row.other_approved == 1 else 's' }}.</div>{% endif %}
+                    <div class="upgrade-message small mt-1" hidden></div>
+                    <div class="upgrade-actions d-flex flex-wrap gap-2 mt-2">
+                    {% if mode == 'new' %}
+                        <button type="button" class="btn btn-primary btn-sm" data-upgrade-action="grab" title="Send this release to the download client through {{ arr.name }}"><i class="bi bi-download"></i>Grab</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-upgrade-action="recheck" title="Search again"><i class="bi bi-arrow-clockwise"></i>Re-check</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-upgrade-action="dismiss" title="Hide this release; it comes back if a different one is found"><i class="bi bi-eye-slash"></i>Dismiss</button>
+                    {% elif mode == 'dismissed' %}
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-upgrade-action="restore"><i class="bi bi-arrow-counterclockwise"></i>Restore</button>
+                    {% else %}
+                        <button type="button" class="btn btn-outline-secondary btn-sm" data-upgrade-action="recheck" title="Search again"><i class="bi bi-arrow-clockwise"></i>Re-check</button>
+                    {% endif %}
+                    </div>
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endmacro %}
+
+{% block content %}
+    {{ page_header('Upgrades', 'Better releases for your Sonarr/Radarr libraries, found Upgradinatorr-style: every few hours a few items are searched. Nothing is downloaded until you grab it.') }}
+
+    {% if not arr_instances %}
+    <div class="card"><div class="empty-state"><i class="bi bi-arrow-up-circle"></i>No Sonarr/Radarr instances configured. <a href="{{ url_for('instances', _anchor='arr') }}">Add one</a> to check it for upgrades.</div></div>
+    {% else %}
+    {% set check_sections = [] %}
+    {% for arr in arr_instances %}{% set _ = check_sections.append(('arr-' ~ arr.id, arr.name, 'bi-film' if arr.arr_type == 'radarr' else 'bi-tv')) %}{% endfor %}
+    {% set groups = [('Releases', [('found', 'Found', 'bi-stars', candidates.new|length), ('dismissed', 'Dismissed', 'bi-eye-slash', candidates.dismissed|length),
+                                   ('grabbed', 'Grabbed', 'bi-download', candidates.grabbed|length)]),
+                     ('Checks', check_sections)] %}
+    <div class="sectioned sectioned-wide" data-sectioned="found">
+        {{ section_nav(groups, 'Upgrades') }}
+
+        <div class="section-content">
+            <section data-section-panel="found">
+                <div class="card">
+                    <div class="card-header with-actions">
+                        <div>
+                            <h3 class="card-title">Found</h3>
+                            <p class="card-description">
+                                For each checked movie or season, the release its Sonarr/Radarr would grab right now. <strong>Grab</strong> sends it to the download client; the arr replaces the existing file once it's imported. Times are UTC.
+                                {% if candidates.new %}
+                                <br>Grabbing all {{ candidates.new|length }} would download {{ size(found_size) }}, {{ size(found_size_change|abs) }} {{ 'more' if found_size_change >= 0 else 'less' }} than the files they replace.
+                                {% endif %}
+                            </p>
+                        </div>
+                        {% if candidates.new|length > 10 %}<input type="search" class="form-control form-control-sm upgrade-filter" placeholder="Filter" aria-label="Filter found upgrades" data-filter-for="found-table">{% endif %}
+                    </div>
+                    <div class="card-body px-0 pb-2">
+                        {% if candidates.new %}
+                            {{ candidate_table(candidates.new, 'new', 'found-table') }}
+                        {% else %}
+                            <div class="empty-state"><i class="bi bi-stars"></i>
+                                {% if arr_instances|selectattr('upgrade_enabled')|list %}No upgrades found yet. Checks run every few hours, or use <em>Check now</em> on an instance.
+                                {% else %}No upgrades found yet. Turn on checks for an instance under <em>Checks</em>.{% endif %}
+                            </div>
+                        {% endif %}
+                    </div>
+                </div>
+            </section>
+
+            <section data-section-panel="dismissed">
+                <div class="card">
+                    <div class="card-header">
+                        <h3 class="card-title">Dismissed</h3>
+                        <p class="card-description">Releases you don't want. If a later check finds a different release for the same movie or season, it shows up under <em>Found</em> again.</p>
+                    </div>
+                    <div class="card-body px-0 pb-2">
+                        {% if candidates.dismissed %}{{ candidate_table(candidates.dismissed, 'dismissed', 'dismissed-table') }}
+                        {% else %}<div class="empty-state"><i class="bi bi-eye-slash"></i>Nothing dismissed.</div>{% endif %}
+                    </div>
+                </div>
+            </section>
+
+            <section data-section-panel="grabbed">
+                <div class="card">
+                    <div class="card-header">
+                        <h3 class="card-title">Grabbed</h3>
+                        <p class="card-description">Releases sent to the download client from this page. They're listed until the movie or series is checked again; follow the download in Sonarr/Radarr's queue.</p>
+                    </div>
+                    <div class="card-body px-0 pb-2">
+                        {% if candidates.grabbed %}{{ candidate_table(candidates.grabbed, 'grabbed', 'grabbed-table') }}
+                        {% else %}<div class="empty-state"><i class="bi bi-download"></i>Nothing grabbed yet.</div>{% endif %}
+                    </div>
+                </div>
+            </section>
+
+            {% for arr in arr_instances %}
+            {% set s = arr.upgrade_settings() %}
+            {% set last = arr.upgrade_last %}
+            {% set opts = options[arr.id] %}
+            {% set noun = arr.item_label %}
+            {% set singular = 'movie' if arr.arr_type == 'radarr' else 'series' %}
+            {% set next_run = arr.upgrade_next_run %}
+            <section data-section-panel="arr-{{ arr.id }}">
+                <div class="card">
+                    <div class="card-header with-actions">
+                        <div>
+                            <h3 class="card-title">{{ arr.name }}</h3>
+                            <p class="card-description">
+                                {% if s.enabled %}Checks {{ s.count }} {{ noun }} every {{ s.interval_hours }} hour{{ '' if s.interval_hours == 1 else 's' }}.{% else %}Scheduled checks are off; <em>Check now</em> still works.{% endif %}
+                                Each {{ singular if arr.arr_type == 'radarr' else 'monitored season' }} is one interactive search on every indexer.
+                            </p>
+                        </div>
+                        <form method="post" action="{{ url_for('check_upgrades_now', arr_id=arr.id) }}">
+                            <button type="submit" class="btn btn-outline-secondary btn-sm" {% if arr.id in running %}disabled{% endif %}><i class="bi bi-search"></i>Check now</button>
+                        </form>
+                    </div>
+                    <div class="card-body">
+                        <dl class="upgrade-status">
+                            <dt>Status</dt>
+                            <dd>
+                                {% if arr.id in running %}<span class="badge bg-warning"><span class="spinner-border spinner-border-sm" role="status"></span>Checking now</span>
+                                {% elif s.enabled %}<span class="badge bg-success">On</span>
+                                {% else %}<span class="badge bg-secondary">Off</span>{% endif %}
+                            </dd>
+                            <dt>Last check</dt>
+                            <dd>
+                                {% if arr.upgrade_last_run %}
+                                    <span class="log-time">{{ arr.upgrade_last_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
+                                    {% if last %}<div class="{{ '' if last.ok else 'text-danger' }}">{{ last.message }}</div>{% endif %}
+                                    {% if last and last.get('items') %}<div class="small text-muted">{{ last.get('items')|join(', ') }}</div>{% endif %}
+                                    {% if last and last.get('errors') %}{% for error in last.get('errors') %}<div class="small text-danger">{{ error }}</div>{% endfor %}{% endif %}
+                                {% else %}Never{% endif %}
+                            </dd>
+                            {% if last and last.round_size %}
+                            <dt>This round</dt>
+                            <dd>
+                                {{ '{:,}'.format(last.round_checked) }} of {{ '{:,}'.format(last.round_size) }} {{ noun }} checked
+                                <div class="progress upgrade-progress" role="progressbar" aria-label="Round progress" aria-valuenow="{{ last.round_checked }}" aria-valuemin="0" aria-valuemax="{{ last.round_size }}">
+                                    <div class="progress-bar" style="width: {{ (100 * last.round_checked / last.round_size)|round(1) }}%"></div>
+                                </div>
+                            </dd>
+                            {% endif %}
+                            <dt>Next check</dt>
+                            <dd>
+                                {% if not s.enabled %}—
+                                {% elif next_run and next_run > now %}<span class="log-time">{{ next_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
+                                {% else %}Within a few minutes{% endif %}
+                            </dd>
+                        </dl>
+
+                        <form method="post" action="{{ url_for('save_upgrade_settings', arr_id=arr.id) }}" class="mt-4">
+                            {{ switch_row('upgrade_enabled', 'Check for upgrades', 'Every few hours, search a few random ' ~ noun ~ " that haven't been checked in this round and list better releases under Found.", s.enabled, id='upgrade_enabled_' ~ arr.id) }}
+                            <div class="row g-3 mt-1">
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_count_{{ arr.id }}">{{ noun|capitalize }} per check</label>
+                                    <input type="number" class="form-control" id="upgrade_count_{{ arr.id }}" name="upgrade_count" value="{{ s.count }}" min="1" max="{{ max_count }}" required>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_interval_{{ arr.id }}">Hours between checks</label>
+                                    <input type="number" class="form-control" id="upgrade_interval_{{ arr.id }}" name="upgrade_interval_hours" value="{{ s.interval_hours }}" min="1" max="{{ max_interval }}" required>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_status_{{ arr.id }}">Status</label>
+                                    <select class="form-select" id="upgrade_status_{{ arr.id }}" name="upgrade_status">
+                                        {% for value, label in status_options[arr.arr_type] %}<option value="{{ value }}" {% if value == s.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_profile_{{ arr.id }}">Quality profile</label>
+                                    <select class="form-select" id="upgrade_profile_{{ arr.id }}" name="upgrade_quality_profile_id">
+                                        <option value="">All profiles</option>
+                                        {% for profile in opts.profiles %}<option value="{{ profile.id }}" {% if profile.id == s.quality_profile_id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}
+                                        {% if s.quality_profile_id and s.quality_profile_id not in opts.profiles|map(attribute='id')|list %}<option value="{{ s.quality_profile_id }}" selected>Profile #{{ s.quality_profile_id }}</option>{% endif %}
+                                    </select>
+                                </div>
+                                <div class="col-sm-6">
+                                    <label class="form-label" for="upgrade_tag_{{ arr.id }}">Tag for checked {{ noun }}</label>
+                                    <input type="text" class="form-control font-mono" id="upgrade_tag_{{ arr.id }}" name="upgrade_tag" value="{{ s.tag }}" pattern="[A-Za-z0-9\-]+" required>
+                                    <div class="form-text">Added in {{ arr.name }} to every checked {{ singular }} (and created if it doesn't exist), so each one is checked once per round. Use a tag nothing else uses: a new round removes it from all {{ noun }}.</div>
+                                </div>
+                                <div class="col-sm-6">
+                                    <label class="form-label" for="upgrade_ignore_tag_{{ arr.id }}">Skip {{ noun }} with tag</label>
+                                    <select class="form-select font-mono" id="upgrade_ignore_tag_{{ arr.id }}" name="upgrade_ignore_tag">
+                                        <option value="">None</option>
+                                        {% for tag in opts.tags if tag != s.tag %}<option value="{{ tag }}" {% if tag == s.ignore_tag %}selected{% endif %}>{{ tag }}</option>{% endfor %}
+                                        {% if s.ignore_tag and s.ignore_tag not in opts.tags %}<option value="{{ s.ignore_tag }}" selected>{{ s.ignore_tag }}</option>{% endif %}
+                                    </select>
+                                    <div class="form-text">Tag {{ noun }} with it in {{ arr.name }} to keep them out of checks and off this page.</div>
+                                </div>
+                            </div>
+                            <div class="mt-3">
+                                {{ switch_row('upgrade_restart_rounds', 'Start a new round when every ' ~ singular ~ ' has been checked',
+                                              'Removes the tag from all ' ~ noun ~ ' and starts over. When off, checks stop until you remove the tag yourself.',
+                                              s.restart_rounds, id='upgrade_restart_rounds_' ~ arr.id) }}
+                            </div>
+                            {% if opts.error %}<div class="alert alert-warning mt-3 mb-0">Couldn't load quality profiles and tags from {{ arr.name }}: {{ opts.error }}</div>{% endif %}
+                            <div class="d-flex justify-content-end mt-3">
+                                <button type="submit" class="btn btn-primary"><i class="bi bi-check2"></i>Save</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            </section>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        function bumpCount(section, delta) {
+            const badge = document.querySelector(`.section-btn [data-count-for="${section}"]`);
+            if (badge) badge.textContent = Math.max(0, parseInt(badge.textContent, 10) + delta);
+        }
+
+        document.querySelectorAll('[data-upgrade-action]').forEach(function (button) {
+            button.addEventListener('click', async function () {
+                const row = button.closest('tr');
+                const action = button.dataset.upgradeAction;
+                const message = row.querySelector('.upgrade-message');
+                const buttons = row.querySelectorAll('[data-upgrade-action]');
+                const original = button.innerHTML;
+                buttons.forEach(b => { b.disabled = true; });
+                button.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>' + (action === 'grab' ? 'Grabbing…' : '');
+                message.hidden = true;
+
+                let data;
+                try {
+                    const response = await fetch(`/api/upgrades/${row.dataset.candidateId}/${action}`, { method: 'POST' });
+                    data = await response.json();
+                } catch (error) {
+                    data = { status: 'error', message: `Network error: ${error}` };
+                }
+
+                if (data.status !== 'success') {
+                    if (data.reload) {
+                        alert(data.message);
+                        location.reload();
+                        return;
+                    }
+                    message.textContent = data.message;
+                    message.className = 'upgrade-message small mt-1 text-danger';
+                    message.hidden = false;
+                    button.innerHTML = original;
+                    buttons.forEach(b => { b.disabled = false; });
+                    return;
+                }
+                if (action === 'recheck') {
+                    location.reload();
+                    return;
+                }
+                if (action === 'grab') {
+                    row.querySelector('.upgrade-actions').innerHTML = '<span class="badge bg-success"><i class="bi bi-check2"></i>Grabbed</span>';
+                    message.textContent = data.message;
+                    message.className = 'upgrade-message small mt-1 text-success';
+                    message.hidden = false;
+                    bumpCount('found', -1);
+                    bumpCount('grabbed', 1);
+                    return;
+                }
+                bumpCount(row.dataset.section, -1);
+                bumpCount(action === 'dismiss' ? 'dismissed' : 'found', 1);
+                row.remove();
+            });
+        });
+
+        document.querySelectorAll('[data-filter-for]').forEach(function (input) {
+            input.addEventListener('input', function () {
+                const query = input.value.trim().toLowerCase();
+                document.querySelectorAll(`#${input.dataset.filterFor} tbody tr`).forEach(row => {
+                    row.hidden = query !== '' && !row.dataset.search.includes(query);
+                });
+            });
+        });
+
+        // While a check runs, reload once it's done so its results show up.
+        const running = {{ running|list|tojson }};
+        if (running.length) {
+            const poll = setInterval(async function () {
+                try {
+                    const data = await (await fetch("{{ url_for('upgrade_check_status') }}")).json();
+                    if (!running.some(id => data.running.includes(id))) {
+                        clearInterval(poll);
+                        location.reload();
+                    }
+                } catch (error) { /* try again on the next tick */ }
+            }, 5000);
+        }
+    })();
+</script>
+{% endblock %}

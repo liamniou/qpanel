@@ -5,7 +5,8 @@ qPanel is a web-based management tool for qBittorrent, designed to automate torr
 - applying seeding rules (i.e. `if a torrent has tag noHL, set seeding time to 43200 minutes`);
 - finding torrents without hard links;
 - pausing cross-seeded torrents;
-- finding unregistered torrents.
+- finding unregistered torrents;
+- finding better releases for your Sonarr/Radarr libraries, Upgradinatorr-style.
 
 ![demo](qpanel_demo.gif "qPanel demo")
 
@@ -17,7 +18,8 @@ The tool can:
 - tag torrents that don't have hard links with tag `noHL` (useful for torrent clients used by Sonarr/Radarr; hard links between torrents, such as cross-seed link copies, don't count), optionally skipping completed downloads that are still waiting for import in Sonarr/Radarr (e.g. "Manual Import required");
 - pause cross-seeded torrents;
 - tag "unregistered" torrents with tag `unregistered`;
-- remove the qBittorrent category from completed downloads that Sonarr/Radarr won't import because they are "Not a Custom Format upgrade" for existing files, so they leave the arr queue but keep seeding (configure Sonarr/Radarr instances under **Instances**).
+- remove the qBittorrent category from completed downloads that Sonarr/Radarr won't import because they are "Not a Custom Format upgrade" for existing files, so they leave the arr queue but keep seeding (configure Sonarr/Radarr instances under **Instances**);
+- find upgrades that Sonarr/Radarr miss: they only grab upgrades that appear in their RSS feeds, so a better release uploaded before a movie was added (or before its profile or custom formats changed) is never found. Like [Upgradinatorr](https://github.com/angrycuban13/Just-A-Bunch-Of-Starr-Scripts/tree/main/Upgradinatorr), qPanel searches a few random movies/series every few hours and tags them, so each is checked once per round. Nothing is downloaded: the best release the arr would accept is listed on the **Upgrades** page, where you grab it by hand.
 
 ## Getting Started
 
@@ -52,6 +54,7 @@ All configuration is done through the web interface:
 
 - **Instances** – your qBittorrent clients and the Sonarr/Radarr instances qPanel talks to. Each qBittorrent instance has its own page with sections for *Connection*, *Download paths*, *Hard links (noHL)*, *Torrent hygiene* (cross-seed pausing, unregistered tagging), *Orphaned files* and *Rules* (assign rules to the instance).
 - **Rules** – reusable seeding/speed limits, matched by tracker, tag or category (exact category name). Each instance runs its assigned rules top to bottom in its own order (drag them into order in the *Priority* section of the Rules page, or use the arrows in the instance's *Rules* section): every matching rule applies, a later rule overrides limits set by an earlier one, and a rule with **Stop processing other rules** ends the chain for torrents it matches (leave its limits empty for a pure "stop" rule, which also excludes matching torrents from automatic `noHL` tagging). With **Use tracker seed time**, a rule sets the seeding time limit to the seed time of the torrent's tracker from *Settings → Tracker seed times* (the longest if several of its trackers have one); its `Share Limit Time` then only applies to torrents whose trackers have no seed time. When the limit is reached, qBittorrent applies its share limit action (e.g. stops the torrent).
+- **Upgrades** – better releases found for your Sonarr/Radarr libraries, and the upgrade check settings of each Sonarr/Radarr instance (off by default). Each check runs an interactive search for a few random monitored movies (Radarr) or series (Sonarr, one search per monitored season) that don't have the instance's tag yet (default `upgradinatorr`), optionally only those with a given status or quality profile and without a tag you choose to skip. The best release the arr would grab is listed under *Found*, with the current file's quality, custom format score and size next to it; checked items get the tag, and once all have it the tag is removed from all of them and a new round starts (or checks stop, if you turn that off). **Grab** sends a release to the download client through the arr (if the arr has forgotten the search, qPanel searches again and grabs the same release), **Dismiss** hides it until a different release is found, and **Re-check** searches again. Found releases are dropped when the movie or season changes in the arr, e.g. after an RSS upgrade.
 - **Activity** – the action log and orphaned files found by the scanner.
 - **Settings** – scheduler interval, cache, notifications (Telegram/Discord), tracker seed times (one per tracker found on your qBittorrent instances, in days) and maintenance actions. 
 

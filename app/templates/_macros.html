@@ -8,12 +8,12 @@
 </div>
 {% endmacro %}
 
-{# groups: list of (group_label, [(value, label, icon), ...]) #}
+{# groups: list of (group_label, [(value, label, icon), ...]); a section may add a 4th item, a count shown as a badge #}
 {% macro section_nav(groups, label='Sections') %}
 <div class="section-select">
     <select class="form-select" aria-label="{{ label }}">
         {% for group_label, sections in groups %}
-            {% for value, text, icon in sections %}<option value="{{ value }}">{% if group_label %}{{ group_label }} · {% endif %}{{ text }}</option>{% endfor %}
+            {% for section in sections %}<option value="{{ section[0] }}">{% if group_label %}{{ group_label }} · {% endif %}{{ section[1] }}{% if section|length > 3 %} ({{ section[3] }}){% endif %}</option>{% endfor %}
         {% endfor %}
     </select>
 </div>
@@ -21,8 +21,8 @@
     {% for group_label, sections in groups %}
     <div class="section-group">
         {% if group_label %}<p class="section-group-label">{{ group_label }}</p>{% endif %}
-        {% for value, text, icon in sections %}
-        <button type="button" class="section-btn" data-section="{{ value }}">{% if icon %}<i class="bi {{ icon }}"></i>{% endif %}{{ text }}</button>
+        {% for section in sections %}
+        <button type="button" class="section-btn" data-section="{{ section[0] }}">{% if section[2] %}<i class="bi {{ section[2] }}"></i>{% endif %}{{ section[1] }}{% if section|length > 3 %}<span class="badge badge-outline" data-count-for="{{ section[0] }}">{{ section[3] }}</span>{% endif %}</button>
         {% endfor %}
     </div>
     {% endfor %}

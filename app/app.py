@@ -5,6 +5,7 @@ import uuid
 import time
 import json
 import os
+import re
 from urllib.parse import urlparse
 import metrics
 from qbt_client import get_client, get_all_torrents
@@ -37,6 +38,20 @@ def load_settings():
 def save_settings(settings):
     with open(SETTINGS_FILE, 'w') as f:
         json.dump(settings, f, indent=4)
+
+# --- UPGRADE CHECKS (Upgradinatorr-style, see upgrade_search.py) ---
+UPGRADE_DEFAULT_TAG = 'upgradinatorr'
+UPGRADE_DEFAULT_COUNTS = {'radarr': 10, 'sonarr': 5}
+UPGRADE_DEFAULT_INTERVAL_HOURS = 6
+UPGRADE_DEFAULT_STATUS = {'radarr': 'released', 'sonarr': ''}
+UPGRADE_STATUS_OPTIONS = {
+    'radarr': (('', 'Any'), ('released', 'Released'), ('inCinemas', 'In cinemas'), ('announced', 'Announced')),
+    'sonarr': (('', 'Any'), ('continuing', 'Continuing'), ('ended', 'Ended'), ('upcoming', 'Upcoming')),
+}
+UPGRADE_MAX_COUNT = 100
+UPGRADE_MAX_INTERVAL_HOURS = 24 * 30
+# Arr tag labels: lowercase letters, digits and hyphens.
+ARR_TAG_PATTERN = re.compile(r'^[a-z0-9-]+$')
 
 # Ensure the data directory exists
 os.makedirs(DATA_DIR, exist_ok=True)
@@ -123,6 +138,78 @@ class ArrInstance(db.Model):
     url = db.Column(db.String(200), nullable=False)
     api_key = db.Column(db.String(100), nullable=False)
     remove_category_on_cf_not_upgrade = db.Column(db.Boolean, default=False)
+    # Upgrade checks (see upgrade_search.py). Empty columns mean the defaults from upgrade_settings().
+    upgrade_enabled = db.Column(db.Boolean, default=False)
+    upgrade_count = db.Column(db.Integer)
+    upgrade_interval_hours = db.Column(db.Integer)
+    upgrade_tag = db.Column(db.String(100))
+    upgrade_ignore_tag = db.Column(db.String(100))
+    upgrade_status = db.Column(db.String(20))  # '' = any status
+    upgrade_quality_profile_id = db.Column(db.Integer)
+    upgrade_restart_rounds = db.Column(db.Boolean)
+    upgrade_last_run = db.Column(db.DateTime)
+    upgrade_last_result = db.Column(db.Text)  # JSON summary of the last check
+    upgrade_candidates = db.relationship('UpgradeCandidate', backref='arr_instance', lazy=True, cascade="all, delete-orphan")
+
+    @property
+    def item_label(self):
+        return 'movies' if self.arr_type == 'radarr' else 'series'
+
+    def upgrade_settings(self):
+        return {
+            'enabled': bool(self.upgrade_enabled),
+            'count': self.upgrade_count or UPGRADE_DEFAULT_COUNTS.get(self.arr_type, 5),
+            'interval_hours': self.upgrade_interval_hours or UPGRADE_DEFAULT_INTERVAL_HOURS,
+            'tag': self.upgrade_tag or UPGRADE_DEFAULT_TAG,
+            'ignore_tag': self.upgrade_ignore_tag or '',
+            'status': self.upgrade_status if self.upgrade_status is not None else UPGRADE_DEFAULT_STATUS.get(self.arr_type, ''),
+            'quality_profile_id': self.upgrade_quality_profile_id,
+            'restart_rounds': self.upgrade_restart_rounds is not False,
+        }
+
+    @property
+    def upgrade_last(self):
+        try:
+            return json.loads(self.upgrade_last_result) if self.upgrade_last_result else None
+        except ValueError:
+            return None
+
+    @property
+    def upgrade_next_run(self):
+        """When the next scheduled check is due (UTC); None if checks are off or one is due now."""
+        if not self.upgrade_enabled or not self.upgrade_last_run:
+            return None
+        return self.upgrade_last_run + timedelta(hours=self.upgrade_settings()['interval_hours'])
+
+class UpgradeCandidate(db.Model):
+    """The best release an upgrade check found for a movie, or for a season of a series."""
+    id = db.Column(db.Integer, primary_key=True)
+    arr_instance_id = db.Column(db.Integer, db.ForeignKey('arr_instance.id'), nullable=False)
+    item_id = db.Column(db.Integer, nullable=False)  # movie or series id in the arr
+    season_number = db.Column(db.Integer)  # Sonarr only
+    title = db.Column(db.String(500), nullable=False)
+    title_slug = db.Column(db.String(500))
+    # Identifies the existing file(s) when the release was found; if it changes, the candidate is stale.
+    current_key = db.Column(db.String(100))
+    current_files = db.Column(db.Integer)
+    current_quality = db.Column(db.String(100))
+    current_score = db.Column(db.Integer)  # Sonarr: the lowest score in the season
+    current_size = db.Column(db.BigInteger)
+    release_title = db.Column(db.String(500), nullable=False)
+    release_guid = db.Column(db.Text, nullable=False)  # can embed indexer credentials, never render it
+    release_indexer_id = db.Column(db.Integer, nullable=False)
+    release_indexer = db.Column(db.String(200))
+    release_quality = db.Column(db.String(100))
+    release_score = db.Column(db.Integer)
+    release_size = db.Column(db.BigInteger)
+    release_seeders = db.Column(db.Integer)
+    release_published = db.Column(db.DateTime)
+    release_info_url = db.Column(db.Text)
+    release_episodes = db.Column(db.String(100))  # Sonarr: 'Season pack', 'Episode 5', ...
+    other_approved = db.Column(db.Integer, default=0)  # other releases the arr would also accept
+    found_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    status = db.Column(db.String(20), default='new', nullable=False)  # 'new', 'dismissed' or 'grabbed'
+    status_at = db.Column(db.DateTime)
 
 class OrphanedFile(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -390,6 +477,10 @@ def edit_arr_instance(arr_id):
         return redirect(url_for('instances', _anchor='arr'))
     if not values['api_key']:
         values.pop('api_key')  # keep existing key when the field is left blank
+    if values['arr_type'] != arr.arr_type:
+        # Found releases, the status filter and profile ids belong to the old type's library.
+        UpgradeCandidate.query.filter_by(arr_instance_id=arr.id).delete()
+        arr.upgrade_status = arr.upgrade_quality_profile_id = None
     for key, value in values.items():
         setattr(arr, key, value)
     db.session.commit()
@@ -413,6 +504,119 @@ def test_arr_instance(arr_id):
         return jsonify({'status': 'success', 'message': f"{status.get('appName', arr.arr_type)} v{status.get('version', '?')}"})
     except Exception as e:
         return jsonify({'status': 'error', 'message': f"Connection to '{arr.name}' failed: {e}"})
+
+UPGRADE_LIST_STATUSES = ('new', 'dismissed', 'grabbed')
+
+def _upgrade_options(arr):
+    """Quality profiles and tags for the arr's upgrade check settings; 'error' if the arr couldn't be reached."""
+    from arr_client import get_quality_profiles, get_tags
+    try:
+        return {'profiles': get_quality_profiles(arr, timeout=5), 'tags': sorted(get_tags(arr, timeout=5)), 'error': None}
+    except Exception as e:
+        return {'profiles': [], 'tags': [], 'error': str(e)}
+
+@app.route('/upgrades')
+def upgrades():
+    import upgrade_search
+    arr_instances = ArrInstance.query.order_by(ArrInstance.name).all()
+    candidates = {status: [] for status in UPGRADE_LIST_STATUSES}
+    for row in UpgradeCandidate.query.order_by(UpgradeCandidate.found_at.desc()).all():
+        candidates.setdefault(row.status, []).append(row)
+    for status in ('dismissed', 'grabbed'):
+        candidates[status].sort(key=lambda row: row.status_at or row.found_at, reverse=True)
+    found_size = sum(row.release_size or 0 for row in candidates['new'])
+    replaced_size = sum(row.current_size or 0 for row in candidates['new'] if row.current_files)
+    return render_template('upgrades.html',
+                           arr_instances=arr_instances,
+                           candidates=candidates,
+                           found_size=found_size,
+                           found_size_change=found_size - replaced_size,
+                           options={arr.id: _upgrade_options(arr) for arr in arr_instances},
+                           running=upgrade_search.running_ids(),
+                           status_options=UPGRADE_STATUS_OPTIONS,
+                           max_count=UPGRADE_MAX_COUNT,
+                           max_interval=UPGRADE_MAX_INTERVAL_HOURS,
+                           now=datetime.utcnow())
+
+@app.route('/upgrades/<int:arr_id>/settings', methods=['POST'])
+def save_upgrade_settings(arr_id):
+    arr = ArrInstance.query.get_or_404(arr_id)
+    form = request.form
+    errors = []
+
+    def whole_number(field, label, maximum):
+        try:
+            value = int(form.get(field, ''))
+        except ValueError:
+            value = None
+        if value is None or not 1 <= value <= maximum:
+            errors.append(f'{label} must be a whole number from 1 to {maximum}.')
+        return value
+
+    count = whole_number('upgrade_count', f'{arr.item_label.capitalize()} per check', UPGRADE_MAX_COUNT)
+    interval = whole_number('upgrade_interval_hours', 'Hours between checks', UPGRADE_MAX_INTERVAL_HOURS)
+    tag = form.get('upgrade_tag', '').strip().lower()
+    ignore_tag = form.get('upgrade_ignore_tag', '').strip().lower()
+    if not ARR_TAG_PATTERN.match(tag):
+        errors.append('The tag can only contain lowercase letters, digits and hyphens.')
+    if ignore_tag and ignore_tag == tag:
+        errors.append("The tag to skip can't be the tag checked items get.")
+    status = form.get('upgrade_status', '')
+    if status not in dict(UPGRADE_STATUS_OPTIONS.get(arr.arr_type, ())):
+        errors.append(f"Unknown status '{status}'.")
+    profile = form.get('upgrade_quality_profile_id', '')
+    profile_id = int(profile) if profile.isdigit() else None
+    if profile and profile_id is None:
+        errors.append(f"Unknown quality profile '{profile}'.")
+    if errors:
+        for error in errors:
+            flash(error, 'danger')
+        return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
+
+    arr.upgrade_enabled = form.get('upgrade_enabled') == 'true'
+    arr.upgrade_count = count
+    arr.upgrade_interval_hours = interval
+    arr.upgrade_tag = tag
+    arr.upgrade_ignore_tag = ignore_tag
+    arr.upgrade_status = status
+    arr.upgrade_quality_profile_id = profile_id
+    arr.upgrade_restart_rounds = form.get('upgrade_restart_rounds') == 'true'
+    db.session.commit()
+    flash(f"Upgrade checks for '{arr.name}' saved.", 'success')
+    return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
+
+@app.route('/upgrades/<int:arr_id>/check', methods=['POST'])
+def check_upgrades_now(arr_id):
+    import upgrade_search
+    arr = ArrInstance.query.get_or_404(arr_id)
+    if upgrade_search.start_check(arr.id):
+        flash(f"Checking {arr.upgrade_settings()['count']} {arr.item_label} in '{arr.name}'. The page reloads when the check is done.", 'success')
+    else:
+        flash(f"A check of '{arr.name}' is already running.", 'info')
+    return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
+
+@app.route('/api/upgrades/status')
+def upgrade_check_status():
+    import upgrade_search
+    return jsonify({'running': sorted(upgrade_search.running_ids())})
+
+@app.route('/api/upgrades/<int:candidate_id>/<action>', methods=['POST'])
+def upgrade_candidate_action(candidate_id, action):
+    import upgrade_search
+    actions = {
+        'grab': lambda: upgrade_search.grab(candidate_id),
+        'recheck': lambda: upgrade_search.recheck(candidate_id),
+        'dismiss': lambda: upgrade_search.set_status(candidate_id, 'dismissed'),
+        'restore': lambda: upgrade_search.set_status(candidate_id, 'new'),
+    }
+    if action not in actions:
+        return jsonify({'status': 'error', 'message': f"Unknown action '{action}'."}), 404
+    try:
+        return jsonify({'status': 'success', 'message': actions[action]()})
+    except upgrade_search.UpgradeError as e:
+        return jsonify({'status': 'error', 'message': str(e), 'reload': e.reload})
+    except Exception as e:
+        return jsonify({'status': 'error', 'message': f'Unexpected error: {e}'})
 
 @app.route('/metrics')
 def metrics_endpoint():
@@ -986,6 +1190,10 @@ def ensure_schema():
         'instance': [('nohl_skip_arr_import_blocked', 'BOOLEAN')],
         'rule': [('stop_processing', 'BOOLEAN'), ('use_tracker_seed_time', 'BOOLEAN')],
         'instance_rules': [('position', 'INTEGER')],
+        'arr_instance': [('upgrade_enabled', 'BOOLEAN'), ('upgrade_count', 'INTEGER'), ('upgrade_interval_hours', 'INTEGER'),
+                         ('upgrade_tag', 'VARCHAR(100)'), ('upgrade_ignore_tag', 'VARCHAR(100)'), ('upgrade_status', 'VARCHAR(20)'),
+                         ('upgrade_quality_profile_id', 'INTEGER'), ('upgrade_restart_rounds', 'BOOLEAN'),
+                         ('upgrade_last_run', 'DATETIME'), ('upgrade_last_result', 'TEXT')],
     }
     with db.engine.begin() as conn:
         for table, columns in added.items():
@@ -1024,6 +1232,10 @@ if __name__ == '__main__':
     
     # Single unified job that fetches torrents once and runs all tasks
     scheduler.add_job(func=run_all_jobs, trigger="interval", minutes=interval_minutes, next_run_time=datetime.now())
+
+    # Upgrade checks run on each arr instance's own interval; this job only looks for due ones.
+    from upgrade_search import run_due_checks, TICK_MINUTES
+    scheduler.add_job(func=run_due_checks, trigger="interval", minutes=TICK_MINUTES, next_run_time=datetime.now() + timedelta(minutes=1))
     
     scheduler.start()
 

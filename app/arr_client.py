@@ -2,6 +2,7 @@
 Sonarr/Radarr API helpers for qPanel.
 """
 
+import json
 import logging
 import requests
 
@@ -9,6 +10,11 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT = 30
 QUEUE_PAGE_SIZE = 500
+# Interactive searches only return once every indexer has answered (or timed out).
+RELEASE_SEARCH_TIMEOUT = 300
+GRAB_TIMEOUT = 120
+LIBRARY_CHUNK_SIZE = 64 * 1024
+EDITOR_BATCH_SIZE = 500
 
 CF_NOT_UPGRADE_PREFIX = "Not a Custom Format upgrade"
 # Messages that may accompany CF rejections in a partially imported season pack
@@ -16,11 +22,42 @@ BENIGN_MESSAGE_SUBSTRINGS = ("already imported",)
 IMPORT_STUCK_STATES = ("importPending", "importBlocked")
 
 
-def _get(arr, path, params=None):
-    url = f"{arr.url.rstrip('/')}/api/v3/{path.lstrip('/')}"
-    response = requests.get(url, headers={'X-Api-Key': arr.api_key}, params=params, timeout=REQUEST_TIMEOUT)
-    response.raise_for_status()
-    return response.json()
+class ArrError(Exception):
+    """An error response from Sonarr/Radarr, with the message the arr gave."""
+
+    def __init__(self, status_code, message):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _url(arr, path):
+    return f"{arr.url.rstrip('/')}/api/v3/{path.lstrip('/')}"
+
+
+def _raise_for_status(response):
+    if response.ok:
+        return
+    message = response.reason
+    try:
+        body = response.json()
+        if isinstance(body, dict) and body.get('message'):
+            message = body['message']
+        elif isinstance(body, list) and body and isinstance(body[0], dict) and body[0].get('errorMessage'):
+            message = '; '.join(error.get('errorMessage', '') for error in body)
+    except ValueError:
+        pass
+    raise ArrError(response.status_code, f"HTTP {response.status_code}: {message}")
+
+
+def _request(method, arr, path, params=None, json_body=None, timeout=REQUEST_TIMEOUT):
+    response = requests.request(method, _url(arr, path), headers={'X-Api-Key': arr.api_key},
+                                params=params, json=json_body, timeout=timeout)
+    _raise_for_status(response)
+    return response.json() if response.content else None
+
+
+def _get(arr, path, params=None, timeout=REQUEST_TIMEOUT):
+    return _request('GET', arr, path, params=params, timeout=timeout)
 
 
 def get_system_status(arr):
@@ -89,3 +126,150 @@ def find_cf_not_upgrade_downloads(arr):
         if has_cf_rejection and all_ignorable:
             result[torrent_hash] = entry['title']
     return result
+
+
+# --- Upgrade checks ---
+
+def _iter_json_array(response):
+    """
+    Yields the items of the top-level JSON array in a streamed response one at a time, so a large
+    library (Radarr's /movie is several KB per movie) is never held in memory as a whole.
+    """
+    decoder = json.JSONDecoder()
+    if response.encoding is None:
+        response.encoding = 'utf-8'
+    buffer, position, opened = '', 0, False
+    for chunk in response.iter_content(chunk_size=LIBRARY_CHUNK_SIZE, decode_unicode=True):
+        buffer = buffer[position:] + chunk
+        position = 0
+        while True:
+            while position < len(buffer) and buffer[position] in ' \t\r\n,':
+                position += 1
+            if position >= len(buffer):
+                break
+            if not opened:
+                if buffer[position] != '[':
+                    raise ValueError('Expected a JSON array')
+                opened = True
+                position += 1
+                continue
+            if buffer[position] == ']':
+                return
+            try:
+                item, position = decoder.raw_decode(buffer, position)
+            except json.JSONDecodeError:
+                break  # the item continues in the next chunk
+            yield item
+    raise ValueError('Truncated JSON array')
+
+
+def _slim_movie(movie):
+    movie_file = movie.get('movieFile') or {}
+    return {
+        'id': movie['id'],
+        'title': movie.get('title') or '',
+        'year': movie.get('year'),
+        'title_slug': movie.get('titleSlug'),
+        'monitored': bool(movie.get('monitored')),
+        'status': movie.get('status'),
+        'quality_profile_id': movie.get('qualityProfileId'),
+        'tags': movie.get('tags') or [],
+        'file_id': (movie.get('movieFileId') or 0) if movie.get('hasFile') else 0,
+        'file_quality': ((movie_file.get('quality') or {}).get('quality') or {}).get('name'),
+        'file_size': movie_file.get('size'),
+    }
+
+
+def _slim_series(series):
+    seasons = []
+    for season in series.get('seasons') or []:
+        statistics = season.get('statistics') or {}
+        seasons.append({
+            'number': season.get('seasonNumber'),
+            'monitored': bool(season.get('monitored')),
+            'episodes': statistics.get('episodeCount') or 0,
+            'files': statistics.get('episodeFileCount') or 0,
+            'size': statistics.get('sizeOnDisk') or 0,
+        })
+    return {
+        'id': series['id'],
+        'title': series.get('title') or '',
+        'year': series.get('year'),
+        'title_slug': series.get('titleSlug'),
+        'monitored': bool(series.get('monitored')),
+        'status': series.get('status'),
+        'quality_profile_id': series.get('qualityProfileId'),
+        'tags': series.get('tags') or [],
+        'seasons': seasons,
+    }
+
+
+def _library_path(arr):
+    return ('movie', _slim_movie) if arr.arr_type == 'radarr' else ('series', _slim_series)
+
+
+def get_library(arr):
+    """Every movie (Radarr) or series (Sonarr), reduced to the fields upgrade checks use."""
+    path, slim = _library_path(arr)
+    with requests.get(_url(arr, path), headers={'X-Api-Key': arr.api_key}, timeout=60, stream=True) as response:
+        _raise_for_status(response)
+        return [slim(item) for item in _iter_json_array(response)]
+
+
+def get_library_item(arr, item_id):
+    path, slim = _library_path(arr)
+    return slim(_get(arr, f'{path}/{item_id}'))
+
+
+def get_tags(arr, timeout=REQUEST_TIMEOUT):
+    """{label: id}. Arr tag labels are lowercase."""
+    return {tag['label']: tag['id'] for tag in _get(arr, 'tag', timeout=timeout)}
+
+
+def create_tag(arr, label):
+    return _request('POST', arr, 'tag', json_body={'label': label})['id']
+
+
+def get_quality_profiles(arr, timeout=REQUEST_TIMEOUT):
+    return [{'id': profile['id'], 'name': profile['name']} for profile in _get(arr, 'qualityprofile', timeout=timeout)]
+
+
+def edit_tags(arr, item_ids, tag_id, add=True):
+    """Adds the tag to (or removes it from) movies/series with the bulk editor."""
+    path, key = ('movie/editor', 'movieIds') if arr.arr_type == 'radarr' else ('series/editor', 'seriesIds')
+    item_ids = list(item_ids)
+    for start in range(0, len(item_ids), EDITOR_BATCH_SIZE):
+        body = {key: item_ids[start:start + EDITOR_BATCH_SIZE], 'tags': [tag_id], 'applyTags': 'add' if add else 'remove'}
+        # The editor answers with the full resource of every edited item, which isn't needed: don't read it.
+        with requests.put(_url(arr, path), headers={'X-Api-Key': arr.api_key}, json=body,
+                          timeout=REQUEST_TIMEOUT * 4, stream=True) as response:
+            _raise_for_status(response)
+
+
+def search_releases(arr, item_id, season_number=None):
+    """
+    Interactive search for a movie, or a season of a series: every release the indexers return,
+    with the arr's decision (approved/rejections), best first. Nothing is downloaded.
+    """
+    if arr.arr_type == 'radarr':
+        params = {'movieId': item_id}
+    else:
+        params = {'seriesId': item_id, 'seasonNumber': season_number}
+    return _get(arr, 'release', params=params, timeout=RELEASE_SEARCH_TIMEOUT) or []
+
+
+def grab_release(arr, guid, indexer_id, item_id):
+    """
+    Sends a release from a recent interactive search to the download client. The arr only keeps
+    search results for 30 minutes and answers 404 for older ones.
+    """
+    body = {'guid': guid, 'indexerId': indexer_id, ('movieId' if arr.arr_type == 'radarr' else 'seriesId'): item_id}
+    return _request('POST', arr, 'release', json_body=body, timeout=GRAB_TIMEOUT)
+
+
+def get_movie_files(arr, movie_id):
+    return _get(arr, 'moviefile', params={'movieId': movie_id}) or []
+
+
+def get_episode_files(arr, series_id):
+    return _get(arr, 'episodefile', params={'seriesId': series_id}) or []

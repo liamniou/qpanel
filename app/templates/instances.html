@@ -56,14 +56,14 @@
     <div class="card" id="arr">
         <div class="card-header">
             <h3 class="card-title">Sonarr / Radarr</h3>
-            <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, and to clear categories of "Not a Custom Format upgrade" downloads.</p>
+            <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, to clear categories of "Not a Custom Format upgrade" downloads, and to find better releases on the <a href="{{ url_for('upgrades') }}">Upgrades</a> page.</p>
         </div>
         <div class="card-body">
             {% if arr_instances %}
             <div class="table-responsive mb-4">
                 <table class="table table-hover align-middle">
                     <thead>
-                        <tr><th>Name</th><th>Type</th><th>URL</th><th>Clear category on CF reject</th><th class="text-end"></th></tr>
+                        <tr><th>Name</th><th>Type</th><th>URL</th><th>Clear category on CF reject</th><th>Upgrade checks</th><th class="text-end"></th></tr>
                     </thead>
                     <tbody>
                         {% for arr in arr_instances %}
@@ -73,6 +73,12 @@
                             <td><code>{{ arr.url }}</code></td>
                             <td>
                                 {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge bg-success">Enabled</span>{% else %}<span class="badge bg-secondary">Disabled</span>{% endif %}
+                            </td>
+                            <td>
+                                {% set upgrade = arr.upgrade_settings() %}
+                                <a class="badge {{ 'bg-success' if upgrade.enabled else 'bg-secondary' }} text-decoration-none" href="{{ url_for('upgrades', _anchor='arr-' ~ arr.id) }}">
+                                    {% if upgrade.enabled %}{{ upgrade.count }} every {{ upgrade.interval_hours }}h{% else %}Off{% endif %}
+                                </a>
                             </td>
                             <td class="text-end text-nowrap">
                                 <button type="button" class="btn btn-outline-secondary btn-sm" id="test-arr-{{ arr.id }}-btn" onclick="testArr({{ arr.id }})">Test</button>
