@@ -89,7 +89,7 @@
                                 <p class="card-description">
                                     Like Upgradinatorr: every few hours, run an interactive search for a few random {{ noun }} that haven't been checked in this round, and list the better releases on the <a href="{{ url_for('upgrades') }}">Upgrades</a> page. Nothing is downloaded until you grab it there.
                                     Each {{ singular if values.arr_type == 'radarr' else 'monitored season' }} is one search on every indexer.
-                                    {% if release_budgets.get(values.arr_type) %}{{ values.name or 'Sonarr' }} keeps search results in memory for 30 minutes, so a check stops once its searches have returned {{ '{:,}'.format(release_budgets[values.arr_type]) }} releases and finishes that series in the next check.{% endif %}
+                                    {% if release_budgets.get(values.arr_type) %}{{ values.name or 'Sonarr' }} keeps search results in memory for 30 minutes, so a check stops before its searches would return more than {{ '{:,}'.format(release_budgets[values.arr_type]) }} releases (it expects each season to return as many as the one before) and finishes that series in the next check.{% endif %}
                                 </p>
                             </div>
                             {% if not is_new %}

@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 # How often the scheduler looks for arr instances whose check is due.
 TICK_MINUTES = 5
 # Sonarr keeps every release an interactive search returns in memory for 30 minutes, and a season of a
-# long-running show can return over a thousand. A Sonarr check starts no more season searches once its
-# searches have returned this many releases, and continues the series where it stopped in the next check.
+# long-running show can return over a thousand. A Sonarr check searches another season only while the
+# releases its searches returned, plus as many again as the last search returned, stay within this
+# limit; the series continues where it stopped in the next check.
 RELEASE_BUDGETS = {'sonarr': 2500}
 
 _locks = {}
@@ -152,10 +153,10 @@ def _check(arr, settings):
 
     checked, found, errors = [], 0, []
     queue = _check_queue(arr, unchecked, settings['count'])
-    budget = RELEASE_BUDGETS.get(arr.arr_type)
-    releases_seen, resume, resume_note = 0, None, ''
+    budget = _ReleaseBudget(RELEASE_BUDGETS.get(arr.arr_type))
+    resume, resume_note = None, ''
     for item, seasons in queue:
-        if budget is not None and releases_seen >= budget:
+        if not budget.allows_another():
             break
         try:
             if arr.arr_type == 'radarr':
@@ -164,12 +165,11 @@ def _check(arr, settings):
                 if seasons is None:
                     seasons = [season['number'] for season in _searchable_seasons(item)]
                     _clear_seasons_except(arr, item['id'], seasons)
-                item_found, left, seen = _check_series(arr, item, seasons, None if budget is None else budget - releases_seen)
+                item_found, left = _check_series(arr, item, seasons, budget)
                 found += item_found
-                releases_seen += seen
                 if left:
                     resume = {'series': item['id'], 'seasons': left}
-                    resume_note = (f" Stopped after {seen:,} releases to spare {arr.name}'s memory; {_title(item)} continues with "
+                    resume_note = (f" Stopped after {budget.used:,} releases to spare {arr.name}'s memory; {_title(item)} continues with "
                                    f"{len(left)} more season{'' if len(left) == 1 else 's'} in the next check.")
                     break
             checked.append(item)
@@ -251,27 +251,44 @@ def check_item(arr, item, season_number=None):
     if arr.arr_type == 'radarr':
         releases, _ = arr_client.search_releases(arr, item['id'])
         return int(_record(arr, item, None, releases, {}))
-    found, _, _ = _check_series(arr, item, [season_number])
+    found, _ = _check_series(arr, item, [season_number])
     return found
+
+
+class _ReleaseBudget:
+    """
+    How many releases the searches of one check may return. A search's size isn't known before it runs,
+    so another one is allowed only if returning as many releases as the last one stays within the limit.
+    """
+
+    def __init__(self, limit):
+        self.limit, self.used, self.last = limit, 0, 0
+
+    def allows_another(self):
+        return self.limit is None or self.used + self.last <= self.limit
+
+    def spend(self, releases):
+        self.used, self.last = self.used + releases, releases
 
 
 def _check_series(arr, series, season_numbers, budget=None):
     """
-    Interactive search for the series' seasons in order, saving or clearing their candidates, until the
-    searches have returned `budget` releases. Returns (candidates saved, seasons not searched, releases returned).
+    Interactive search for the series' seasons in order, saving or clearing their candidates, while the
+    budget allows another search. Returns (candidates saved, season numbers not searched).
     """
-    found, seen, files_cache = 0, 0, {}
+    found, files_cache = 0, {}
     left = list(season_numbers)
-    while left and (budget is None or seen < budget):
+    while left and (budget is None or budget.allows_another()):
         number = left.pop(0)
         season = _season(series, number)
         if season is None:
             _clear(arr, series['id'], number)
             continue
         releases, total = arr_client.search_releases(arr, series['id'], number)
-        seen += total
+        if budget is not None:
+            budget.spend(total)
         found += _record(arr, series, season, releases, files_cache)
-    return found, left, seen
+    return found, left
 
 
 def _best(releases):
