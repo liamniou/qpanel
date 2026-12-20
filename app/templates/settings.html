@@ -6,13 +6,27 @@
 {% block content %}
     {{ page_header('Settings', 'Application-wide preferences. Per-instance automations live on each instance page.') }}
 
-    {% set groups = [('Application', [('general', 'General', 'bi-sliders2'), ('notifications', 'Notifications', 'bi-bell')]),
+    {% macro tracker_row(tracker='', days='') %}
+    <tr data-tracker="{{ tracker }}">
+        <td class="text-break-all">
+            <span class="font-mono tracker-name">{{ tracker }}</span>
+            <span class="badge badge-outline ms-1 tracker-unused" title="No torrent on your qBittorrent instances uses this tracker" hidden>Not in use</span>
+        </td>
+        <td>
+            <input type="hidden" name="tracker" value="{{ tracker }}">
+            <input type="number" class="form-control" name="tracker_seed_days" value="{{ days }}" min="0" max="3650" step="any" aria-label="Seed time in days for {{ tracker }}">
+        </td>
+    </tr>
+    {% endmacro %}
+
+    {% set groups = [('Application', [('general', 'General', 'bi-sliders2'), ('notifications', 'Notifications', 'bi-bell'), ('trackers', 'Tracker seed times', 'bi-hourglass-split')]),
                      ('System', [('danger', 'Danger zone', 'bi-exclamation-triangle')])] %}
     <div class="sectioned" data-sectioned="general">
         {{ section_nav(groups, 'Settings') }}
 
         <div class="section-content">
             <form method="post" action="{{ url_for('settings') }}" id="settings-form">
+                <input type="hidden" name="section" id="settings-section" value="general">
                 <section data-section-panel="general">
                     <div class="card">
                         <div class="card-header">
@@ -69,6 +83,31 @@
                     </div>
                 </section>
 
+                <section data-section-panel="trackers">
+                    <div class="card">
+                        <div class="card-header with-actions">
+                            <div>
+                                <h3 class="card-title">Tracker seed times</h3>
+                                <p class="card-description">How long torrents from each tracker should seed, e.g. its hit-and-run requirement. Rules with <strong>Use tracker seed time</strong> set it as the torrent's seeding time limit; once it has passed, qBittorrent applies its share limit action, e.g. stops the torrent.</p>
+                            </div>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="refresh-trackers-btn"><i class="bi bi-arrow-clockwise"></i>Refresh trackers</button>
+                        </div>
+                        <div class="card-body">
+                            <input type="hidden" name="tracker_seed_times_form" value="1">
+                            <div class="table-responsive">
+                                <table class="table align-middle">
+                                    <thead><tr><th>Tracker</th><th style="width: 11rem;">Seed time (days)</th></tr></thead>
+                                    <tbody id="tracker-rows">
+                                        {% for row in tracker_seed_times %}{{ tracker_row(row.tracker, '%.10g'|format(row.seed_time / 1440)) }}{% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                            <div class="form-text mt-2" id="tracker-status">Loading trackers from qBittorrent…</div>
+                            <template id="tracker-row-template">{{ tracker_row() }}</template>
+                        </div>
+                    </div>
+                </section>
+
                 <div class="save-bar" id="settings-save-bar">
                     <button type="submit" class="btn btn-primary"><i class="bi bi-check2"></i>Save settings</button>
                 </div>
@@ -108,10 +147,64 @@
 
 {% block scripts %}
     <script>
-        document.querySelector('[data-sectioned]').addEventListener('section:change', function (e) {
+        const settingsSections = document.querySelector('[data-sectioned]');
+        settingsSections.addEventListener('section:change', function (e) {
+            document.getElementById('settings-section').value = e.detail;
             document.getElementById('settings-save-bar').style.display = e.detail === 'danger' ? 'none' : '';
         });
-        if (location.hash === '#danger') document.getElementById('settings-save-bar').style.display = 'none';
+        // Re-dispatch for the initial section (the base script ran before this listener was attached).
+        const initialSection = settingsSections.querySelector('[data-section-panel].active');
+        if (initialSection) settingsSections.dispatchEvent(new CustomEvent('section:change', { detail: initialSection.dataset.sectionPanel }));
+        // Jump to the section holding an invalid field, otherwise the browser can't show its message.
+        document.getElementById('settings-form').addEventListener('invalid', function (e) {
+            const panel = e.target.closest('[data-section-panel]');
+            if (panel && !panel.classList.contains('active')) location.hash = panel.dataset.sectionPanel;
+        }, true);
+
+        (function () {
+            const tbody = document.getElementById('tracker-rows');
+            const template = document.getElementById('tracker-row-template');
+            const status = document.getElementById('tracker-status');
+            const refreshBtn = document.getElementById('refresh-trackers-btn');
+
+            function newRow(tracker) {
+                const row = template.content.firstElementChild.cloneNode(true);
+                row.dataset.tracker = tracker;
+                row.querySelector('.tracker-name').textContent = tracker;
+                row.querySelector('input[name="tracker"]').value = tracker;
+                row.querySelector('input[name="tracker_seed_days"]').setAttribute('aria-label', `Seed time in days for ${tracker}`);
+                return row;
+            }
+
+            // Adds trackers found on the qBittorrent instances to the configured ones (rendered by the server), keeping typed values.
+            function loadTrackers(refresh) {
+                refreshBtn.disabled = true;
+                status.textContent = 'Loading trackers from qBittorrent…';
+                const cleared = refresh ? fetch("{{ url_for('refresh_rule_options') }}", { method: 'POST' }) : Promise.resolve();
+                cleared
+                    .then(() => fetch("{{ url_for('get_rule_options') }}"))
+                    .then(response => response.json())
+                    .then(data => {
+                        const found = new Set((data.trackers || []).filter(t => t && t !== 'N/A'));
+                        const rows = new Map(Array.from(tbody.rows, row => [row.dataset.tracker, row]));
+                        found.forEach(tracker => { if (!rows.has(tracker)) rows.set(tracker, newRow(tracker)); });
+                        Array.from(rows.keys()).sort().forEach(tracker => {
+                            const row = rows.get(tracker);
+                            // Nothing found usually means the instances couldn't be reached, not that no tracker is in use.
+                            row.querySelector('.tracker-unused').hidden = found.size === 0 || found.has(tracker);
+                            tbody.appendChild(row);
+                        });
+                        status.textContent = found.size
+                            ? `${found.size} trackers found on your qBittorrent instances. Leave a field empty for no seed time.`
+                            : 'No trackers found. Are your qBittorrent instances online?';
+                    })
+                    .catch(() => { status.textContent = 'Could not load trackers from qBittorrent; only configured trackers are listed.'; })
+                    .finally(() => { refreshBtn.disabled = false; });
+            }
+
+            refreshBtn.addEventListener('click', () => loadTrackers(true));
+            loadTrackers(false);
+        })();
 
         function testNotification(type) {
             const btn = document.getElementById(`test-${type}-btn`);

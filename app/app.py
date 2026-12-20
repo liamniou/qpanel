@@ -94,6 +94,14 @@ class Rule(db.Model):
     max_download_speed = db.Column(db.Integer)  # in bytes/s
     # When this rule matches, rules after it are not evaluated for that torrent.
     stop_processing = db.Column(db.Boolean, default=False)
+    # Seeding time limit comes from the torrent's tracker (TrackerSeedTime); share_limit_time is the fallback.
+    use_tracker_seed_time = db.Column(db.Boolean, default=False)
+
+class TrackerSeedTime(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    # Announce host as listed for tracker rules, e.g. 'tracker.example.org' or 'tracker.example.org:2710'.
+    tracker = db.Column(db.String(255), nullable=False, unique=True)
+    seed_time = db.Column(db.Integer, nullable=False)  # in minutes
 
 class TelegramMessage(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -264,9 +272,50 @@ def clear_telegram_messages():
         flash(f'Error clearing Telegram messages: {e}', 'danger')
     return redirect(url_for('index'))
 
+SETTINGS_SECTIONS = ('general', 'notifications', 'trackers')
+# qBittorrent parses seeding time limits as a 32-bit number of minutes and turns values it can't parse into 0.
+MAX_TRACKER_SEED_DAYS = 3650
+
+def _tracker_seed_times_from_form():
+    """{tracker: minutes} from the Settings tracker rows; rows left empty have no seed time."""
+    seed_times = {}
+    for tracker, days in zip(request.form.getlist('tracker'), request.form.getlist('tracker_seed_days')):
+        tracker, days = tracker.strip(), days.strip()
+        if not tracker or not days:
+            continue
+        try:
+            value = float(days)
+        except ValueError:
+            value = None
+        if value is None or not 0 <= value <= MAX_TRACKER_SEED_DAYS:
+            raise ValueError(f"Seed time for '{tracker}' must be between 0 and {MAX_TRACKER_SEED_DAYS} days.")
+        seed_times[tracker] = round(value * 1440)
+    return seed_times
+
+def save_tracker_seed_times(seed_times):
+    existing = {row.tracker: row for row in TrackerSeedTime.query.all()}
+    for tracker, row in existing.items():
+        if tracker not in seed_times:
+            db.session.delete(row)
+    for tracker, minutes in seed_times.items():
+        if tracker in existing:
+            existing[tracker].seed_time = minutes
+        else:
+            db.session.add(TrackerSeedTime(tracker=tracker, seed_time=minutes))
+    db.session.commit()
+
 @app.route('/settings', methods=['GET', 'POST'])
 def settings():
     if request.method == 'POST':
+        section = request.form.get('section')
+        anchor = section if section in SETTINGS_SECTIONS else None
+        if 'tracker_seed_times_form' in request.form:
+            try:
+                seed_times = _tracker_seed_times_from_form()
+            except ValueError as e:
+                flash(str(e), 'danger')
+                return redirect(url_for('settings', _anchor=anchor))
+            save_tracker_seed_times(seed_times)
         current_settings = load_settings()
         new_settings = {
             'scheduler_interval_minutes': int(request.form['scheduler_interval_minutes']),
@@ -279,9 +328,10 @@ def settings():
         }
         save_settings(new_settings)
         flash('Settings saved successfully! Please restart the application for the new interval to take effect.', 'success')
-        return redirect(url_for('settings'))
+        return redirect(url_for('settings', _anchor=anchor))
 
-    return render_template('settings.html', settings=load_settings())
+    return render_template('settings.html', settings=load_settings(),
+                           tracker_seed_times=TrackerSeedTime.query.order_by(TrackerSeedTime.tracker).all())
 
 ARR_TYPES = ('sonarr', 'radarr')
 
@@ -802,6 +852,7 @@ def rules():
             condition_value=request.form['condition_value'],
             share_limit_ratio=float(request.form['share_limit_ratio']) if request.form.get('share_limit_ratio') else None,
             share_limit_time=int(request.form['share_limit_time']) if request.form.get('share_limit_time') else None,
+            use_tracker_seed_time=request.form.get('use_tracker_seed_time') == 'true',
             max_upload_speed=int(request.form['max_upload_speed']) * 1024 if request.form.get('max_upload_speed') else None,
             max_download_speed=int(request.form['max_download_speed']) * 1024 if request.form.get('max_download_speed') else None
         )
@@ -823,6 +874,7 @@ def edit_rule(rule_id):
         rule.condition_value = request.form['condition_value']
         rule.share_limit_ratio = float(request.form['share_limit_ratio']) if request.form.get('share_limit_ratio') else None
         rule.share_limit_time = int(request.form['share_limit_time']) if request.form.get('share_limit_time') else None
+        rule.use_tracker_seed_time = request.form.get('use_tracker_seed_time') == 'true'
         rule.max_upload_speed = int(request.form['max_upload_speed']) * 1024 if request.form.get('max_upload_speed') else None
         rule.max_download_speed = int(request.form['max_download_speed']) * 1024 if request.form.get('max_download_speed') else None
         rule.stop_processing = request.form.get('stop_processing') == 'true'
@@ -898,7 +950,7 @@ def ensure_schema():
     inspector = inspect(db.engine)
     added = {
         'instance': [('nohl_skip_arr_import_blocked', 'BOOLEAN')],
-        'rule': [('stop_processing', 'BOOLEAN')],
+        'rule': [('stop_processing', 'BOOLEAN'), ('use_tracker_seed_time', 'BOOLEAN')],
         'instance_rules': [('position', 'INTEGER')],
     }
     with db.engine.begin() as conn:

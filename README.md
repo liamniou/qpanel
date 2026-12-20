@@ -12,6 +12,7 @@ qPanel is a web-based management tool for qBittorrent, designed to automate torr
 The tool can:
 - apply rules to torrents that match the specified criteria, for example:
     - If a torrent has tag `noHL`, set `Share Limit Time` to `43200 minutes`;
+    - If a torrent has tag `noHL`, seed it for as long as its tracker requires (per-tracker seed times are set under **Settings → Tracker seed times**), then let qBittorrent stop it;
     - If one of the `trackers` is `bt.t-ru.org`, set `Max Upload Speed (KiB/s)` to `10`.
 - tag torrents that don't have hard links with tag `noHL` (useful for torrent clients used by Sonarr/Radarr), optionally skipping completed downloads that are still waiting for import in Sonarr/Radarr (e.g. "Manual Import required");
 - pause cross-seeded torrents;
@@ -50,6 +51,6 @@ The tool can:
 All configuration is done through the web interface:
 
 - **Instances** – your qBittorrent clients and the Sonarr/Radarr instances qPanel talks to. Each qBittorrent instance has its own page with sections for *Connection*, *Download paths*, *Hard links (noHL)*, *Torrent hygiene* (cross-seed pausing, unregistered tagging), *Orphaned files* and *Rules* (assign rules to the instance).
-- **Rules** – reusable seeding/speed limits, matched by tracker, tag or category (exact category name). Each instance runs its assigned rules top to bottom in its own order (reorder them with the arrows in the instance's *Rules* section): every matching rule applies, a later rule overrides limits set by an earlier one, and a rule with **Stop processing other rules** ends the chain for torrents it matches (leave its limits empty for a pure "stop" rule, which also excludes matching torrents from automatic `noHL` tagging).
+- **Rules** – reusable seeding/speed limits, matched by tracker, tag or category (exact category name). Each instance runs its assigned rules top to bottom in its own order (reorder them with the arrows in the instance's *Rules* section): every matching rule applies, a later rule overrides limits set by an earlier one, and a rule with **Stop processing other rules** ends the chain for torrents it matches (leave its limits empty for a pure "stop" rule, which also excludes matching torrents from automatic `noHL` tagging). With **Use tracker seed time**, a rule sets the seeding time limit to the seed time of the torrent's tracker from *Settings → Tracker seed times* (the longest if several of its trackers have one); its `Share Limit Time` then only applies to torrents whose trackers have no seed time. When the limit is reached, qBittorrent applies its share limit action (e.g. stops the torrent).
 - **Activity** – the action log and orphaned files found by the scanner.
-- **Settings** – scheduler interval, cache, notifications (Telegram/Discord) and maintenance actions. 
+- **Settings** – scheduler interval, cache, notifications (Telegram/Discord), tracker seed times (one per tracker found on your qBittorrent instances, in days) and maintenance actions. 

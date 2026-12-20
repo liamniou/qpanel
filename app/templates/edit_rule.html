@@ -61,7 +61,13 @@
                     <div class="col-md-6 mb-3">
                         <label for="share_limit_time" class="form-label">Share Limit Time (minutes)</label>
                         <input type="number" class="form-control" id="share_limit_time" name="share_limit_time" value="{{ rule.share_limit_time or '' }}" placeholder="e.g., 43200">
+                        <div class="form-text" data-depends-on="use_tracker_seed_time">Used for torrents whose trackers have no seed time in Settings.</div>
                     </div>
+                </div>
+                <div class="mb-3">
+                    {{ switch_row('use_tracker_seed_time', 'Use tracker seed time',
+                                  "Set the seeding time limit to the seed time of the torrent's tracker from Settings → Tracker seed times (the longest if several of its trackers have one). Once it has passed, qBittorrent applies its share limit action, e.g. stops the torrent.",
+                                  rule.use_tracker_seed_time) }}
                 </div>
                 <div class="row">
                     <div class="col-md-6 mb-3">

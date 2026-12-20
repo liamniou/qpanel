@@ -1,4 +1,4 @@
-from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, record_instance_status
+from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, TrackerSeedTime, record_instance_status
 from qbt_client import get_client, get_all_torrents
 from flask import flash
 import logging
@@ -9,6 +9,7 @@ from notifications import send_notification
 from app import TelegramMessage
 from datetime import datetime, timedelta
 from typing import Optional, Set, List, Tuple, Dict, Any
+from urllib.parse import urlparse
 import re
 import gc
 
@@ -171,12 +172,25 @@ def rule_matches(rule, torrent, get_tracker_urls) -> bool:
     return False
 
 
-def resolve_rules_for_torrent(rules, torrent, get_tracker_urls):
+def load_tracker_seed_times() -> Dict[str, int]:
+    """Seed times from Settings → Tracker seed times as {tracker (lowercase): minutes}."""
+    return {row.tracker.lower(): row.seed_time for row in TrackerSeedTime.query.all()}
+
+
+def tracker_seed_time(tracker_urls, seed_times) -> Optional[Tuple[int, str]]:
+    """(minutes, tracker) of the longest seed time configured for any of the torrent's trackers, or None."""
+    hosts = {urlparse(url).netloc.lower() for url in tracker_urls}
+    return max(((seed_times[host], host) for host in hosts if host in seed_times), default=None)
+
+
+def resolve_rules_for_torrent(rules, torrent, get_tracker_urls, seed_times=None):
     """
     Walks rules in order and returns (matched_rules, effective_limits).
 
     Every matching rule applies; a later rule overrides limits set by an earlier one.
     A matching rule with stop_processing ends the walk.
+    A rule with use_tracker_seed_time takes its seeding time from seed_times (see tracker_seed_time)
+    and falls back to its own share_limit_time when none of the torrent's trackers has one.
     """
     matched = []
     for rule in rules:
@@ -189,6 +203,10 @@ def resolve_rules_for_torrent(rules, torrent, get_tracker_urls):
     for rule in matched:
         for field in RULE_LIMIT_FIELDS:
             value = getattr(rule, field)
+            if field == 'share_limit_time' and rule.use_tracker_seed_time and seed_times:
+                tracker_time = tracker_seed_time(get_tracker_urls(), seed_times)
+                if tracker_time is not None:
+                    value = tracker_time[0]
             if value is not None:
                 effective[field] = value
     return matched, effective
@@ -196,7 +214,8 @@ def resolve_rules_for_torrent(rules, torrent, get_tracker_urls):
 
 def is_pure_stop_rule(rule) -> bool:
     """A rule with "Stop processing other rules" and no limits of its own."""
-    return bool(rule.stop_processing) and all(getattr(rule, field) is None for field in RULE_LIMIT_FIELDS)
+    return (bool(rule.stop_processing) and not rule.use_tracker_seed_time
+            and all(getattr(rule, field) is None for field in RULE_LIMIT_FIELDS))
 
 
 def matching_pure_stop_rule(rules, torrent):
@@ -229,6 +248,7 @@ def apply_rules_for_instance(instance, client, torrents):
     rules = list(instance.rules)  # already in this instance's configured order
     if not rules:
         return
+    seed_times = load_tracker_seed_times() if any(rule.use_tracker_seed_time for rule in rules) else {}
 
     for torrent in torrents:
         tracker_urls = None
@@ -240,7 +260,7 @@ def apply_rules_for_instance(instance, client, torrents):
                 tracker_urls = [tracker.url for tracker in torrent.trackers]
             return tracker_urls
 
-        matched, effective = resolve_rules_for_torrent(rules, torrent, get_tracker_urls)
+        matched, effective = resolve_rules_for_torrent(rules, torrent, get_tracker_urls, seed_times)
         if not effective:
             continue
 
@@ -270,7 +290,12 @@ def apply_rules_for_instance(instance, client, torrents):
         if 'share_limit_ratio' in effective:
             details_parts.append(f"Share Ratio: {effective['share_limit_ratio']}")
         if 'share_limit_time' in effective:
-            details_parts.append(f"Seeding Time: {effective['share_limit_time']}m")
+            seeding_time = f"Seeding Time: {effective['share_limit_time']}m"
+            if seed_times and any(rule.use_tracker_seed_time for rule in matched):
+                tracker_time = tracker_seed_time(get_tracker_urls(), seed_times)
+                if tracker_time and tracker_time[0] == effective['share_limit_time']:
+                    seeding_time += f" ({tracker_time[1]} seed time)"
+            details_parts.append(seeding_time)
         if 'max_upload_speed' in effective:
             details_parts.append(f"Up: {effective['max_upload_speed'] // 1024}KiB/s")
         if 'max_download_speed' in effective:
