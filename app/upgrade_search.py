@@ -27,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 # How often the scheduler looks for arr instances whose check is due.
 TICK_MINUTES = 5
+# Sonarr keeps every release an interactive search returns in memory for 30 minutes, and a season of a
+# long-running show can return over a thousand. A Sonarr check starts no more season searches once its
+# searches have returned this many releases, and continues the series where it stopped in the next check.
+RELEASE_BUDGETS = {'sonarr': 2500}
 
 _locks = {}
 _locks_guard = threading.Lock()
@@ -147,14 +151,33 @@ def _check(arr, settings):
         unchecked, new_round = eligible, True
 
     checked, found, errors = [], 0, []
-    for item in random.sample(unchecked, min(settings['count'], len(unchecked))):
+    queue = _check_queue(arr, unchecked, settings['count'])
+    budget = RELEASE_BUDGETS.get(arr.arr_type)
+    releases_seen, resume, resume_note = 0, None, ''
+    for item, seasons in queue:
+        if budget is not None and releases_seen >= budget:
+            break
         try:
-            found += check_item(arr, item)
+            if arr.arr_type == 'radarr':
+                found += check_item(arr, item)
+            else:
+                if seasons is None:
+                    seasons = [season['number'] for season in _searchable_seasons(item)]
+                    _clear_seasons_except(arr, item['id'], seasons)
+                item_found, left, seen = _check_series(arr, item, seasons, None if budget is None else budget - releases_seen)
+                found += item_found
+                releases_seen += seen
+                if left:
+                    resume = {'series': item['id'], 'seasons': left}
+                    resume_note = (f" Stopped after {seen:,} releases to spare {arr.name}'s memory; {_title(item)} continues with "
+                                   f"{len(left)} more season{'' if len(left) == 1 else 's'} in the next check.")
+                    break
             checked.append(item)
         except Exception as e:
             db.session.rollback()
             logger.warning(f"Upgrade check of '{_title(item)}' on '{arr.name}' failed: {e}")
             errors.append(f'{_title(item)}: {e}')
+    arr.upgrade_resume = json.dumps(resume) if resume else None
     # Failed items stay untagged, so a later check picks them again.
     if checked:
         arr_client.edit_tags(arr, [item['id'] for item in checked], tag_id)
@@ -163,9 +186,28 @@ def _check(arr, settings):
     message += f"Checked {len(checked)} {noun}, found {found} upgrade{'' if found == 1 else 's'}."
     if errors:
         message += f" {len(errors)} search{'' if len(errors) == 1 else 'es'} failed; {'it' if len(errors) == 1 else 'they'} will be retried."
+    message += resume_note
     return {'message': message, 'checked': len(checked), 'found': found, 'errors': errors,
             'items': [_title(item) for item in checked], 'new_round': new_round,
             'round_checked': len(eligible) - len(unchecked) + len(checked), 'round_size': len(eligible)}
+
+
+def _check_queue(arr, unchecked, count):
+    """
+    [(item, season numbers to search or None for all)] for this check: the series the last check stopped
+    part-way through (if it's still unchecked), then random unchecked items, `count` in all.
+    """
+    try:
+        resume = json.loads(arr.upgrade_resume) if arr.upgrade_resume else None
+    except ValueError:
+        resume = None
+    candidates = {item['id']: item for item in unchecked}
+    queue = []
+    if resume and resume.get('series') in candidates:
+        queue.append((candidates.pop(resume['series']), resume.get('seasons') or []))
+    others = list(candidates.values())
+    queue += [(item, None) for item in random.sample(others, max(0, min(count - len(queue), len(others))))]
+    return queue
 
 
 def _eligible(item, settings, ignore_id):
@@ -203,23 +245,33 @@ def _season(series, season_number):
 
 def check_item(arr, item, season_number=None):
     """
-    Interactive search for the movie, or each monitored season of the series (only season_number if
-    given); saves or clears their candidates. Returns how many candidates were saved.
+    Interactive search for the movie, or one season of the series; saves or clears its candidate.
+    Returns how many candidates were saved.
     """
     if arr.arr_type == 'radarr':
-        return int(_record(arr, item, None, arr_client.search_releases(arr, item['id']), {}))
-
-    seasons = _searchable_seasons(item)
-    if season_number is None:
-        _clear_seasons_except(arr, item['id'], {season['number'] for season in seasons})
-    else:
-        seasons = [season for season in seasons if season['number'] == season_number]
-        if not seasons:
-            _clear(arr, item['id'], season_number)
-    found, files_cache = 0, {}
-    for season in seasons:
-        found += _record(arr, item, season, arr_client.search_releases(arr, item['id'], season['number']), files_cache)
+        releases, _ = arr_client.search_releases(arr, item['id'])
+        return int(_record(arr, item, None, releases, {}))
+    found, _, _ = _check_series(arr, item, [season_number])
     return found
+
+
+def _check_series(arr, series, season_numbers, budget=None):
+    """
+    Interactive search for the series' seasons in order, saving or clearing their candidates, until the
+    searches have returned `budget` releases. Returns (candidates saved, seasons not searched, releases returned).
+    """
+    found, seen, files_cache = 0, 0, {}
+    left = list(season_numbers)
+    while left and (budget is None or seen < budget):
+        number = left.pop(0)
+        season = _season(series, number)
+        if season is None:
+            _clear(arr, series['id'], number)
+            continue
+        releases, total = arr_client.search_releases(arr, series['id'], number)
+        seen += total
+        found += _record(arr, series, season, releases, files_cache)
+    return found, left, seen
 
 
 def _best(releases):
@@ -392,7 +444,7 @@ def grab(candidate_id):
             if arr.arr_type == 'sonarr' and season is None:
                 _clear(arr, row.item_id, row.season_number)
                 raise UpgradeError(f"Season {row.season_number} of {row.title} isn't monitored anymore.", reload=True)
-            releases = arr_client.search_releases(arr, row.item_id, row.season_number, guid=row.release_guid)
+            releases, _ = arr_client.search_releases(arr, row.item_id, row.season_number, guid=row.release_guid)
             match = next((r for r in releases if (r.get('guid'), r.get('indexerId')) == (row.release_guid, row.release_indexer_id)), None)
             if match is None or not match.get('approved'):
                 indexer = (row.release_indexer or 'The indexer').replace(' (Prowlarr)', '')

@@ -250,7 +250,8 @@ def search_releases(arr, item_id, season_number=None, guid=None):
     """
     Interactive search for a movie, or a season of a series; nothing is downloaded. Returns the
     releases the arr would accept, best first, plus the release with the given guid even if it isn't
-    accepted. A search can return hundreds of releases, so the response is streamed and the rest dropped.
+    accepted, and how many releases the search returned in all. A search can return hundreds of
+    releases, so the response is streamed and the rest dropped.
     """
     if arr.arr_type == 'radarr':
         params = {'movieId': item_id}
@@ -259,8 +260,12 @@ def search_releases(arr, item_id, season_number=None, guid=None):
     with requests.get(_url(arr, 'release'), headers={'X-Api-Key': arr.api_key}, params=params,
                       timeout=RELEASE_SEARCH_TIMEOUT, stream=True) as response:
         _raise_for_status(response)
-        return [_slim_release(release) for release in _iter_json_array(response)
-                if release.get('approved') or (guid is not None and release.get('guid') == guid)]
+        kept, total = [], 0
+        for release in _iter_json_array(response):
+            total += 1
+            if release.get('approved') or (guid is not None and release.get('guid') == guid):
+                kept.append(_slim_release(release))
+        return kept, total
 
 
 RELEASE_FIELDS = ('guid', 'indexerId', 'indexer', 'title', 'customFormatScore', 'size', 'seeders', 'publishDate', 'infoUrl',

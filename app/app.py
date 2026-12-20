@@ -149,6 +149,8 @@ class ArrInstance(db.Model):
     upgrade_restart_rounds = db.Column(db.Boolean)
     upgrade_last_run = db.Column(db.DateTime)
     upgrade_last_result = db.Column(db.Text)  # JSON summary of the last check
+    # Sonarr: JSON {"series": id, "seasons": [season numbers]} of a series a check stopped part-way through.
+    upgrade_resume = db.Column(db.Text)
     upgrade_candidates = db.relationship('UpgradeCandidate', backref='arr_instance', lazy=True, cascade="all, delete-orphan")
 
     @property
@@ -533,6 +535,7 @@ def upgrades():
                            found_size_change=found_size - replaced_size,
                            options={arr.id: _upgrade_options(arr) for arr in arr_instances},
                            running=upgrade_search.running_ids(),
+                           release_budgets=upgrade_search.RELEASE_BUDGETS,
                            status_options=UPGRADE_STATUS_OPTIONS,
                            max_count=UPGRADE_MAX_COUNT,
                            max_interval=UPGRADE_MAX_INTERVAL_HOURS,
@@ -1193,7 +1196,7 @@ def ensure_schema():
         'arr_instance': [('upgrade_enabled', 'BOOLEAN'), ('upgrade_count', 'INTEGER'), ('upgrade_interval_hours', 'INTEGER'),
                          ('upgrade_tag', 'VARCHAR(100)'), ('upgrade_ignore_tag', 'VARCHAR(100)'), ('upgrade_status', 'VARCHAR(20)'),
                          ('upgrade_quality_profile_id', 'INTEGER'), ('upgrade_restart_rounds', 'BOOLEAN'),
-                         ('upgrade_last_run', 'DATETIME'), ('upgrade_last_result', 'TEXT')],
+                         ('upgrade_last_run', 'DATETIME'), ('upgrade_last_result', 'TEXT'), ('upgrade_resume', 'TEXT')],
     }
     with db.engine.begin() as conn:
         for table, columns in added.items():

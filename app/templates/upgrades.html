@@ -154,6 +154,7 @@
                             <p class="card-description">
                                 {% if s.enabled %}Checks {{ s.count }} {{ noun }} every {{ s.interval_hours }} hour{{ '' if s.interval_hours == 1 else 's' }}.{% else %}Scheduled checks are off; <em>Check now</em> still works.{% endif %}
                                 Each {{ singular if arr.arr_type == 'radarr' else 'monitored season' }} is one interactive search on every indexer.
+                                {% if release_budgets.get(arr.arr_type) %}{{ arr.name }} keeps search results in memory for 30 minutes, so a check stops once its searches have returned {{ '{:,}'.format(release_budgets[arr.arr_type]) }} releases and finishes that series in the next check.{% endif %}
                             </p>
                         </div>
                         <form method="post" action="{{ url_for('check_upgrades_now', arr_id=arr.id) }}">
