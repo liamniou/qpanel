@@ -239,9 +239,12 @@ def get_instance_status(instance):
 
 @app.context_processor
 def inject_sidebar():
+    import arr_client
     return {
         'sidebar_instances': Instance.query.order_by(Instance.name).all(),
         'instance_status_cache': INSTANCE_STATUS_CACHE,
+        'sidebar_arr_instances': ArrInstance.query.order_by(ArrInstance.name).all(),
+        'arr_status_cache': arr_client.STATUS,
     }
 
 @app.route('/')
@@ -431,85 +434,182 @@ def settings():
                            tracker_seed_times=TrackerSeedTime.query.order_by(TrackerSeedTime.tracker).all())
 
 ARR_TYPES = ('sonarr', 'radarr')
+ARR_SECTIONS = ('connection', 'queue', 'upgrades', 'danger')
 
-def _arr_form_values():
+def _arr_values(arr):
+    """Form values of an arr instance page."""
     return {
-        'name': request.form.get('name', '').strip(),
-        'arr_type': request.form.get('arr_type', '').strip().lower(),
-        'url': request.form.get('url', '').strip().rstrip('/'),
-        'api_key': request.form.get('api_key', '').strip(),
-        'remove_category_on_cf_not_upgrade': request.form.get('remove_category_on_cf_not_upgrade') == 'true',
+        'name': arr.name or '',
+        'arr_type': arr.arr_type or 'sonarr',
+        'url': arr.url or '',
+        'remove_category_on_cf_not_upgrade': bool(arr.remove_category_on_cf_not_upgrade),
+        'upgrade': arr.upgrade_settings(),
     }
 
-@app.route('/arr', methods=['POST'])
-def add_arr_instance():
-    values = _arr_form_values()
-    if not values['name'] or not values['url'] or not values['api_key'] or values['arr_type'] not in ARR_TYPES:
-        flash('Name, type, URL and API key are required.', 'danger')
-        return redirect(url_for('instances', _anchor='arr'))
-    if ArrInstance.query.filter_by(name=values['name']).first():
-        flash(f"An arr instance named '{values['name']}' already exists.", 'danger')
-        return redirect(url_for('instances', _anchor='arr'))
-    db.session.add(ArrInstance(**values))
-    db.session.commit()
-    flash(f"{values['arr_type'].capitalize()} instance '{values['name']}' added.", 'success')
-    return redirect(url_for('instances', _anchor='arr'))
+def _upgrade_form_values(arr, errors):
+    """Upgrade check settings from a submitted arr instance page, as upgrade_settings() returns them; problems go to errors."""
+    form = request.form
 
-@app.route('/arr/<int:arr_id>', methods=['POST'])
-def edit_arr_instance(arr_id):
-    arr = ArrInstance.query.get_or_404(arr_id)
-    values = _arr_form_values()
+    def whole_number(field, label, maximum):
+        raw = form.get(field, '').strip()
+        if raw.isdigit() and 1 <= int(raw) <= maximum:
+            return int(raw)
+        errors.append(f'{label} must be a whole number from 1 to {maximum}.')
+        return raw
+
+    tag = form.get('upgrade_tag', '').strip().lower()
+    ignore_tag = form.get('upgrade_ignore_tag', '').strip().lower()
+    status = form.get('upgrade_status', '')
+    profile = form.get('upgrade_quality_profile_id', '')
+    if not ARR_TAG_PATTERN.match(tag):
+        errors.append('The tag can only contain lowercase letters, digits and hyphens.')
+    if ignore_tag and ignore_tag == tag:
+        errors.append("The tag to skip can't be the tag checked items get.")
+    # The form offers the statuses of the saved type; a type change resets the status anyway.
+    if status not in dict(UPGRADE_STATUS_OPTIONS.get(arr.arr_type, ())):
+        errors.append(f"Unknown status '{status}'.")
+    if profile and not profile.isdigit():
+        errors.append(f"Unknown quality profile '{profile}'.")
+    return {
+        'enabled': form.get('upgrade_enabled') == 'true',
+        'count': whole_number('upgrade_count', f'{arr.item_label.capitalize()} per check', UPGRADE_MAX_COUNT),
+        'interval_hours': whole_number('upgrade_interval_hours', 'Hours between checks', UPGRADE_MAX_INTERVAL_HOURS),
+        'tag': tag,
+        'ignore_tag': ignore_tag,
+        'status': status,
+        'quality_profile_id': int(profile) if profile.isdigit() else None,
+        'restart_rounds': form.get('upgrade_restart_rounds') == 'true',
+    }
+
+def _arr_form_values(arr, errors):
+    """Values of a submitted arr instance page; problems go to errors."""
+    form = request.form
+    values = {
+        'name': form.get('name', '').strip(),
+        'arr_type': form.get('arr_type', '').strip().lower(),
+        'url': form.get('url', '').strip().rstrip('/'),
+        'api_key': form.get('api_key', '').strip(),
+        'remove_category_on_cf_not_upgrade': form.get('remove_category_on_cf_not_upgrade') == 'true',
+    }
     if not values['name'] or not values['url'] or values['arr_type'] not in ARR_TYPES:
-        flash('Name, type and URL are required.', 'danger')
-        return redirect(url_for('instances', _anchor='arr'))
-    duplicate = ArrInstance.query.filter(ArrInstance.name == values['name'], ArrInstance.id != arr.id).first()
-    if duplicate:
-        flash(f"An arr instance named '{values['name']}' already exists.", 'danger')
-        return redirect(url_for('instances', _anchor='arr'))
+        errors.append('Name, type and URL are required.')
+    elif ArrInstance.query.filter(ArrInstance.name == values['name'], ArrInstance.id != arr.id).first():
+        errors.append(f"An instance named '{values['name']}' already exists.")
+    if arr.id is None and not values['api_key']:
+        errors.append('An API key is required.')
+    # A new instance's upgrade checks are set up once it's saved (they need its quality profiles and tags).
+    values['upgrade'] = _upgrade_form_values(arr, errors) if arr.id is not None else arr.upgrade_settings()
+    return values
+
+def _upgrade_options(arr, status):
+    """Quality profiles and tags for the upgrade check settings; 'error' if the arr couldn't be reached."""
+    from arr_client import get_quality_profiles, get_tags
+    if status.get('status') != 'Online':
+        return {'profiles': [], 'tags': [], 'error': status.get('error') or 'not reachable'}
+    try:
+        return {'profiles': get_quality_profiles(arr, timeout=5), 'tags': sorted(get_tags(arr, timeout=5)), 'error': None}
+    except Exception as e:
+        return {'profiles': [], 'tags': [], 'error': str(e)}
+
+def _render_arr_page(arr, values, active_tab='connection'):
+    import upgrade_search
+    from arr_client import check_status
+    status = check_status(arr, timeout=5) if arr.id else None
+    return render_template('arr_instance.html',
+                           arr=arr,
+                           values=values,
+                           status=status,
+                           active_tab=active_tab if active_tab in ARR_SECTIONS else 'connection',
+                           options=_upgrade_options(arr, status) if arr.id else None,
+                           running=upgrade_search.running_ids(),
+                           found_count=UpgradeCandidate.query.filter_by(arr_instance_id=arr.id, status='new').count() if arr.id else 0,
+                           release_budgets=upgrade_search.RELEASE_BUDGETS,
+                           status_options=UPGRADE_STATUS_OPTIONS,
+                           max_count=UPGRADE_MAX_COUNT,
+                           max_interval=UPGRADE_MAX_INTERVAL_HOURS,
+                           now=datetime.utcnow())
+
+def _save_arr_instance(arr):
+    is_new = arr.id is None
+    active_tab = request.form.get('active_tab') or 'connection'
+    errors = []
+    values = _arr_form_values(arr, errors)
+    if errors:
+        for error in errors:
+            flash(error, 'danger')
+        return _render_arr_page(arr, values, active_tab), 400
+
+    upgrade = values.pop('upgrade')
     if not values['api_key']:
-        values.pop('api_key')  # keep existing key when the field is left blank
-    if values['arr_type'] != arr.arr_type:
-        # Found releases, the status filter and profile ids belong to the old type's library.
-        UpgradeCandidate.query.filter_by(arr_instance_id=arr.id).delete()
-        arr.upgrade_status = arr.upgrade_quality_profile_id = None
+        values.pop('api_key')  # keep the current key when the field is left blank
+    type_changed = not is_new and values['arr_type'] != arr.arr_type
     for key, value in values.items():
         setattr(arr, key, value)
+    if not is_new:
+        arr.upgrade_enabled = upgrade['enabled']
+        arr.upgrade_count = upgrade['count']
+        arr.upgrade_interval_hours = upgrade['interval_hours']
+        arr.upgrade_tag = upgrade['tag']
+        arr.upgrade_ignore_tag = upgrade['ignore_tag']
+        arr.upgrade_status = upgrade['status']
+        arr.upgrade_quality_profile_id = upgrade['quality_profile_id']
+        arr.upgrade_restart_rounds = upgrade['restart_rounds']
+    if type_changed:
+        # Found releases, the status filter, the profile and a part-checked series belong to the old type's library.
+        UpgradeCandidate.query.filter_by(arr_instance_id=arr.id).delete()
+        arr.upgrade_status = arr.upgrade_quality_profile_id = arr.upgrade_resume = None
+    if is_new:
+        db.session.add(arr)
     db.session.commit()
-    flash(f"Arr instance '{arr.name}' updated.", 'success')
-    return redirect(url_for('instances', _anchor='arr'))
+    flash(f"{arr.arr_type.capitalize()} instance '{arr.name}' {'added' if is_new else 'saved'}.", 'success')
+    return redirect(url_for('edit_arr_instance', arr_id=arr.id, _anchor=active_tab))
+
+@app.route('/arr/new', methods=['GET', 'POST'])
+def new_arr_instance():
+    arr = ArrInstance()
+    if request.method == 'POST':
+        return _save_arr_instance(arr)
+    return _render_arr_page(arr, _arr_values(arr))
+
+@app.route('/arr/<int:arr_id>', methods=['GET', 'POST'])
+def edit_arr_instance(arr_id):
+    arr = ArrInstance.query.get_or_404(arr_id)
+    if request.method == 'POST':
+        return _save_arr_instance(arr)
+    return _render_arr_page(arr, _arr_values(arr))
 
 @app.route('/arr/<int:arr_id>/delete', methods=['POST'])
 def delete_arr_instance(arr_id):
     arr = ArrInstance.query.get_or_404(arr_id)
     db.session.delete(arr)
     db.session.commit()
-    flash(f"Arr instance '{arr.name}' deleted.", 'success')
+    flash(f"{arr.arr_type.capitalize()} instance '{arr.name}' deleted.", 'success')
     return redirect(url_for('instances', _anchor='arr'))
+
+@app.route('/arr/<int:arr_id>/check', methods=['POST'])
+def check_upgrades_now(arr_id):
+    import upgrade_search
+    arr = ArrInstance.query.get_or_404(arr_id)
+    if upgrade_search.start_check(arr.id):
+        flash(f"Checking {arr.upgrade_settings()['count']} {arr.item_label} in '{arr.name}'. The page reloads when the check is done.", 'success')
+    else:
+        flash(f"A check of '{arr.name}' is already running.", 'info')
+    return redirect(url_for('edit_arr_instance', arr_id=arr.id, _anchor='upgrades'))
 
 @app.route('/api/test-arr/<int:arr_id>', methods=['POST'])
 def test_arr_instance(arr_id):
-    from arr_client import get_system_status
+    from arr_client import check_status
     arr = ArrInstance.query.get_or_404(arr_id)
-    try:
-        status = get_system_status(arr)
-        return jsonify({'status': 'success', 'message': f"{status.get('appName', arr.arr_type)} v{status.get('version', '?')}"})
-    except Exception as e:
-        return jsonify({'status': 'error', 'message': f"Connection to '{arr.name}' failed: {e}"})
+    status = check_status(arr)
+    if status['status'] == 'Online':
+        return jsonify({'status': 'success', 'message': f"{status.get('app') or arr.arr_type.capitalize()} v{status.get('version') or '?'}"})
+    return jsonify({'status': 'error', 'message': f"Connection to '{arr.name}' failed: {status.get('error')}"})
 
 UPGRADE_LIST_STATUSES = ('new', 'dismissed', 'grabbed')
-
-def _upgrade_options(arr):
-    """Quality profiles and tags for the arr's upgrade check settings; 'error' if the arr couldn't be reached."""
-    from arr_client import get_quality_profiles, get_tags
-    try:
-        return {'profiles': get_quality_profiles(arr, timeout=5), 'tags': sorted(get_tags(arr, timeout=5)), 'error': None}
-    except Exception as e:
-        return {'profiles': [], 'tags': [], 'error': str(e)}
 
 @app.route('/upgrades')
 def upgrades():
     import upgrade_search
-    arr_instances = ArrInstance.query.order_by(ArrInstance.name).all()
     candidates = {status: [] for status in UPGRADE_LIST_STATUSES}
     for row in UpgradeCandidate.query.order_by(UpgradeCandidate.found_at.desc()).all():
         candidates.setdefault(row.status, []).append(row)
@@ -518,74 +618,12 @@ def upgrades():
     found_size = sum(row.release_size or 0 for row in candidates['new'])
     replaced_size = sum(row.current_size or 0 for row in candidates['new'] if row.current_files)
     return render_template('upgrades.html',
-                           arr_instances=arr_instances,
+                           arr_instances=ArrInstance.query.order_by(ArrInstance.name).all(),
                            candidates=candidates,
                            found_size=found_size,
                            found_size_change=found_size - replaced_size,
-                           options={arr.id: _upgrade_options(arr) for arr in arr_instances},
                            running=upgrade_search.running_ids(),
-                           release_budgets=upgrade_search.RELEASE_BUDGETS,
-                           status_options=UPGRADE_STATUS_OPTIONS,
-                           max_count=UPGRADE_MAX_COUNT,
-                           max_interval=UPGRADE_MAX_INTERVAL_HOURS,
                            now=datetime.utcnow())
-
-@app.route('/upgrades/<int:arr_id>/settings', methods=['POST'])
-def save_upgrade_settings(arr_id):
-    arr = ArrInstance.query.get_or_404(arr_id)
-    form = request.form
-    errors = []
-
-    def whole_number(field, label, maximum):
-        try:
-            value = int(form.get(field, ''))
-        except ValueError:
-            value = None
-        if value is None or not 1 <= value <= maximum:
-            errors.append(f'{label} must be a whole number from 1 to {maximum}.')
-        return value
-
-    count = whole_number('upgrade_count', f'{arr.item_label.capitalize()} per check', UPGRADE_MAX_COUNT)
-    interval = whole_number('upgrade_interval_hours', 'Hours between checks', UPGRADE_MAX_INTERVAL_HOURS)
-    tag = form.get('upgrade_tag', '').strip().lower()
-    ignore_tag = form.get('upgrade_ignore_tag', '').strip().lower()
-    if not ARR_TAG_PATTERN.match(tag):
-        errors.append('The tag can only contain lowercase letters, digits and hyphens.')
-    if ignore_tag and ignore_tag == tag:
-        errors.append("The tag to skip can't be the tag checked items get.")
-    status = form.get('upgrade_status', '')
-    if status not in dict(UPGRADE_STATUS_OPTIONS.get(arr.arr_type, ())):
-        errors.append(f"Unknown status '{status}'.")
-    profile = form.get('upgrade_quality_profile_id', '')
-    profile_id = int(profile) if profile.isdigit() else None
-    if profile and profile_id is None:
-        errors.append(f"Unknown quality profile '{profile}'.")
-    if errors:
-        for error in errors:
-            flash(error, 'danger')
-        return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
-
-    arr.upgrade_enabled = form.get('upgrade_enabled') == 'true'
-    arr.upgrade_count = count
-    arr.upgrade_interval_hours = interval
-    arr.upgrade_tag = tag
-    arr.upgrade_ignore_tag = ignore_tag
-    arr.upgrade_status = status
-    arr.upgrade_quality_profile_id = profile_id
-    arr.upgrade_restart_rounds = form.get('upgrade_restart_rounds') == 'true'
-    db.session.commit()
-    flash(f"Upgrade checks for '{arr.name}' saved.", 'success')
-    return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
-
-@app.route('/upgrades/<int:arr_id>/check', methods=['POST'])
-def check_upgrades_now(arr_id):
-    import upgrade_search
-    arr = ArrInstance.query.get_or_404(arr_id)
-    if upgrade_search.start_check(arr.id):
-        flash(f"Checking {arr.upgrade_settings()['count']} {arr.item_label} in '{arr.name}'. The page reloads when the check is done.", 'success')
-    else:
-        flash(f"A check of '{arr.name}' is already running.", 'info')
-    return redirect(url_for('upgrades', _anchor=f'arr-{arr.id}'))
 
 @app.route('/api/upgrades/status')
 def upgrade_check_status():
@@ -955,8 +993,11 @@ def _save_instance(instance):
 def instances():
     instances = Instance.query.all()
     instance_statuses = {instance.id: get_instance_status(instance) for instance in instances}
+    from arr_client import check_status
     arr_instances = ArrInstance.query.order_by(ArrInstance.name).all()
-    return render_template('instances.html', configs=instances, instance_statuses=instance_statuses, arr_instances=arr_instances)
+    arr_statuses = {arr.id: check_status(arr, timeout=5) for arr in arr_instances}
+    return render_template('instances.html', configs=instances, instance_statuses=instance_statuses,
+                           arr_instances=arr_instances, arr_statuses=arr_statuses)
 
 @app.route('/instances/new', methods=['GET', 'POST'])
 def new_instance():

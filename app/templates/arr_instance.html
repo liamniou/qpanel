@@ -1,0 +1,273 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header, section_nav, switch_row, status_badge %}
+{% set is_new = arr.id is none %}
+{% set s = values.upgrade %}
+{% set noun = 'movies' if values.arr_type == 'radarr' else 'series' %}
+{% set singular = 'movie' if values.arr_type == 'radarr' else 'series' %}
+
+{% block title %}{{ 'Add Sonarr / Radarr' if is_new else values.name }} - qPanel{% endblock %}
+
+{% block content %}
+    {% call page_header('Add Sonarr / Radarr' if is_new else values.name,
+                        'Connect a Sonarr or Radarr instance and choose what qPanel does with it.' if is_new else values.url) %}
+        {% if not is_new %}{{ status_badge(status) }}{% endif %}
+    {% endcall %}
+
+    {% set groups = [('Instance', [('connection', 'Connection', 'bi-plug')]),
+                     ('Automations', [('queue', 'Queue cleanup', 'bi-inboxes'), ('upgrades', 'Upgrade checks', 'bi-arrow-up-circle')])] %}
+    {% if not is_new %}{% set groups = groups + [('System', [('danger', 'Danger zone', 'bi-exclamation-triangle')])] %}{% endif %}
+
+    <div class="sectioned" data-sectioned="{{ active_tab }}" id="arr-sections">
+        {{ section_nav(groups, 'Instance settings') }}
+
+        <div class="section-content">
+            <form method="post" id="arr-form" action="{{ url_for('new_arr_instance') if is_new else url_for('edit_arr_instance', arr_id=arr.id) }}">
+                <input type="hidden" name="active_tab" id="active_tab" value="{{ active_tab }}">
+
+                <section data-section-panel="connection">
+                    <div class="card">
+                        <div class="card-header with-actions">
+                            <div>
+                                <h3 class="card-title">Connection</h3>
+                                <p class="card-description">How qPanel reaches the Sonarr/Radarr API.</p>
+                            </div>
+                            {% if not is_new %}
+                            <div class="d-flex gap-2 align-items-center">
+                                <small class="text-muted" id="test-arr-result" aria-live="polite"></small>
+                                <button type="button" class="btn btn-outline-secondary btn-sm" id="test-arr-btn" data-url="{{ url_for('test_arr_instance', arr_id=arr.id) }}"><i class="bi bi-plug"></i>Test</button>
+                            </div>
+                            {% endif %}
+                        </div>
+                        <div class="card-body">
+                            <div class="row g-3">
+                                <div class="col-md-6">
+                                    <label for="arr_name" class="form-label">Name</label>
+                                    <input type="text" class="form-control" id="arr_name" name="name" value="{{ values.name }}" placeholder="Radarr" required>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="arr_type" class="form-label">Type</label>
+                                    <select class="form-select" id="arr_type" name="arr_type">
+                                        <option value="sonarr" {% if values.arr_type == 'sonarr' %}selected{% endif %}>Sonarr</option>
+                                        <option value="radarr" {% if values.arr_type == 'radarr' %}selected{% endif %}>Radarr</option>
+                                    </select>
+                                    {% if not is_new %}<div class="form-text">Changing the type clears the releases found for this instance.</div>{% endif %}
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="arr_url" class="form-label">URL</label>
+                                    <input type="url" class="form-control" id="arr_url" name="url" value="{{ values.url }}" placeholder="http://192.168.0.237:7878" required>
+                                </div>
+                                <div class="col-md-6">
+                                    <label for="arr_api_key" class="form-label">API key</label>
+                                    <input type="password" class="form-control" id="arr_api_key" name="api_key" autocomplete="new-password"
+                                           {% if is_new %}required{% else %}placeholder="Leave blank to keep current key"{% endif %}>
+                                    <div class="form-text">Settings → General in Sonarr/Radarr.</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section data-section-panel="queue">
+                    <div class="card">
+                        <div class="card-header">
+                            <h3 class="card-title">Queue cleanup</h3>
+                            <p class="card-description">What qPanel does with completed downloads waiting in this instance's queue. Keeping downloads that await import out of noHL tagging is set per qBittorrent instance, under <em>Hard links (noHL)</em>.</p>
+                        </div>
+                        <div class="card-body">
+                            {{ switch_row('remove_category_on_cf_not_upgrade', 'Remove qBittorrent category for "Not a Custom Format upgrade" downloads',
+                                          "Completed downloads this instance refuses to import only because they don't improve on existing files' custom formats get their category cleared, so they leave the queue and keep seeding. Other import errors are left alone.",
+                                          values.remove_category_on_cf_not_upgrade) }}
+                        </div>
+                    </div>
+                </section>
+
+                <section data-section-panel="upgrades">
+                    <div class="card">
+                        <div class="card-header with-actions">
+                            <div>
+                                <h3 class="card-title">Upgrade checks</h3>
+                                <p class="card-description">
+                                    Like Upgradinatorr: every few hours, run an interactive search for a few random {{ noun }} that haven't been checked in this round, and list the better releases on the <a href="{{ url_for('upgrades') }}">Upgrades</a> page. Nothing is downloaded until you grab it there.
+                                    Each {{ singular if values.arr_type == 'radarr' else 'monitored season' }} is one search on every indexer.
+                                    {% if release_budgets.get(values.arr_type) %}{{ values.name or 'Sonarr' }} keeps search results in memory for 30 minutes, so a check stops once its searches have returned {{ '{:,}'.format(release_budgets[values.arr_type]) }} releases and finishes that series in the next check.{% endif %}
+                                </p>
+                            </div>
+                            {% if not is_new %}
+                            <div class="d-flex gap-2 flex-wrap justify-content-end">
+                                <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('upgrades') }}"><i class="bi bi-stars"></i>Found ({{ found_count }})</a>
+                                <button type="submit" form="check-now-form" class="btn btn-outline-secondary btn-sm" {% if arr.id in running %}disabled{% endif %}><i class="bi bi-search"></i>Check now</button>
+                            </div>
+                            {% endif %}
+                        </div>
+                        <div class="card-body">
+                        {% if is_new %}
+                            <p class="text-muted mb-0">Save the instance first, then set up upgrade checks here.</p>
+                        {% else %}
+                            {% set last = arr.upgrade_last %}
+                            {% set next_run = arr.upgrade_next_run %}
+                            <dl class="upgrade-status">
+                                <dt>Status</dt>
+                                <dd>
+                                    {% if arr.id in running %}<span class="badge bg-warning"><span class="spinner-border spinner-border-sm" role="status"></span>Checking now</span> <span class="small text-muted">The page reloads when the check is done.</span>
+                                    {% elif arr.upgrade_enabled %}<span class="badge bg-success">On</span>
+                                    {% else %}<span class="badge bg-secondary">Off</span>{% endif %}
+                                </dd>
+                                <dt>Last check</dt>
+                                <dd>
+                                    {% if arr.upgrade_last_run %}
+                                        <span class="log-time">{{ arr.upgrade_last_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
+                                        {% if last %}<div class="{{ '' if last.ok else 'text-danger' }}">{{ last.message }}</div>{% endif %}
+                                        {% if last and last.get('items') %}<div class="small text-muted">{{ last.get('items')|join(', ') }}</div>{% endif %}
+                                        {% if last and last.get('errors') %}{% for error in last.get('errors') %}<div class="small text-danger">{{ error }}</div>{% endfor %}{% endif %}
+                                    {% else %}Never{% endif %}
+                                </dd>
+                                {% if last and last.round_size %}
+                                <dt>This round</dt>
+                                <dd>
+                                    {{ '{:,}'.format(last.round_checked) }} of {{ '{:,}'.format(last.round_size) }} {{ noun }} checked
+                                    <div class="progress upgrade-progress" role="progressbar" aria-label="Round progress" aria-valuenow="{{ last.round_checked }}" aria-valuemin="0" aria-valuemax="{{ last.round_size }}">
+                                        <div class="progress-bar" style="width: {{ (100 * last.round_checked / last.round_size)|round(1) }}%"></div>
+                                    </div>
+                                </dd>
+                                {% endif %}
+                                <dt>Next check</dt>
+                                <dd>
+                                    {% if not arr.upgrade_enabled %}— <span class="small text-muted">(checks are off; <em>Check now</em> still works)</span>
+                                    {% elif next_run and next_run > now %}<span class="log-time">{{ next_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
+                                    {% else %}Within a few minutes{% endif %}
+                                </dd>
+                            </dl>
+
+                            <div class="mt-4">
+                                {{ switch_row('upgrade_enabled', 'Check for upgrades', 'Search a few random ' ~ noun ~ " that haven't been checked in this round every few hours.", s.enabled) }}
+                            </div>
+                            <div class="row g-3 mt-1">
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_count">{{ noun|capitalize }} per check</label>
+                                    <input type="number" class="form-control" id="upgrade_count" name="upgrade_count" value="{{ s.count }}" min="1" max="{{ max_count }}" required>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_interval_hours">Hours between checks</label>
+                                    <input type="number" class="form-control" id="upgrade_interval_hours" name="upgrade_interval_hours" value="{{ s.interval_hours }}" min="1" max="{{ max_interval }}" required>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_status">Status</label>
+                                    <select class="form-select" id="upgrade_status" name="upgrade_status">
+                                        {% for value, label in status_options[arr.arr_type] %}<option value="{{ value }}" {% if value == s.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                                    </select>
+                                </div>
+                                <div class="col-sm-6 col-lg-3">
+                                    <label class="form-label" for="upgrade_quality_profile_id">Quality profile</label>
+                                    <select class="form-select" id="upgrade_quality_profile_id" name="upgrade_quality_profile_id">
+                                        <option value="">All profiles</option>
+                                        {% for profile in options.profiles %}<option value="{{ profile.id }}" {% if profile.id == s.quality_profile_id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}
+                                        {% if s.quality_profile_id and s.quality_profile_id not in options.profiles|map(attribute='id')|list %}<option value="{{ s.quality_profile_id }}" selected>Profile #{{ s.quality_profile_id }}</option>{% endif %}
+                                    </select>
+                                </div>
+                                <div class="col-sm-6">
+                                    <label class="form-label" for="upgrade_tag">Tag for checked {{ noun }}</label>
+                                    <input type="text" class="form-control font-mono" id="upgrade_tag" name="upgrade_tag" value="{{ s.tag }}" pattern="[A-Za-z0-9\-]+" required>
+                                    <div class="form-text">Added in {{ values.name }} to every checked {{ singular }} (and created if it doesn't exist), so each one is checked once per round. Use a tag nothing else uses: a new round removes it from all {{ noun }}.</div>
+                                </div>
+                                <div class="col-sm-6">
+                                    <label class="form-label" for="upgrade_ignore_tag">Skip {{ noun }} with tag</label>
+                                    <select class="form-select font-mono" id="upgrade_ignore_tag" name="upgrade_ignore_tag">
+                                        <option value="">None</option>
+                                        {% for tag in options.tags if tag != s.tag %}<option value="{{ tag }}" {% if tag == s.ignore_tag %}selected{% endif %}>{{ tag }}</option>{% endfor %}
+                                        {% if s.ignore_tag and s.ignore_tag not in options.tags %}<option value="{{ s.ignore_tag }}" selected>{{ s.ignore_tag }}</option>{% endif %}
+                                    </select>
+                                    <div class="form-text">Tag {{ noun }} with it in {{ values.name }} to keep them out of checks and off the Upgrades page.</div>
+                                </div>
+                            </div>
+                            <div class="mt-3">
+                                {{ switch_row('upgrade_restart_rounds', 'Start a new round when every ' ~ singular ~ ' has been checked',
+                                              'Removes the tag from all ' ~ noun ~ ' and starts over. When off, checks stop until you remove the tag yourself.',
+                                              s.restart_rounds) }}
+                            </div>
+                            {% if options.error %}<div class="alert alert-warning mt-3 mb-0">Couldn't load quality profiles and tags from {{ values.name }}: {{ options.error }}</div>{% endif %}
+                        {% endif %}
+                        </div>
+                    </div>
+                </section>
+
+                <div class="save-bar" id="save-bar">
+                    <a href="{{ url_for('instances', _anchor='arr') }}" class="btn btn-outline-secondary">Cancel</a>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-check2"></i>{{ 'Add instance' if is_new else 'Save changes' }}</button>
+                </div>
+            </form>
+
+            {% if not is_new %}
+            <form method="post" id="check-now-form" action="{{ url_for('check_upgrades_now', arr_id=arr.id) }}"></form>
+
+            <section data-section-panel="danger">
+                <div class="card border-destructive">
+                    <div class="card-header">
+                        <h3 class="card-title">Danger zone</h3>
+                        <p class="card-description">Removes this instance and the releases found for it from qPanel. Nothing changes in {{ values.name }}; the tag on checked {{ noun }} stays there.</p>
+                    </div>
+                    <div class="card-body">
+                        <form action="{{ url_for('delete_arr_instance', arr_id=arr.id) }}" method="post" onsubmit='return confirm({{ ("Delete instance " ~ values.name ~ "?")|tojson }});'>
+                            <button type="submit" class="btn btn-danger"><i class="bi bi-trash"></i>Delete instance</button>
+                        </form>
+                    </div>
+                </div>
+            </section>
+            {% endif %}
+        </div>
+    </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+    (function () {
+        const root = document.getElementById('arr-sections');
+        const saveBar = document.getElementById('save-bar');
+        const activeTab = document.getElementById('active_tab');
+        root.addEventListener('section:change', function (e) {
+            activeTab.value = e.detail;
+            saveBar.style.display = e.detail === 'danger' ? 'none' : '';
+        });
+        // Re-dispatch for the initial section (the base script ran before this listener was attached).
+        const current = root.querySelector('[data-section-panel].active');
+        if (current) root.dispatchEvent(new CustomEvent('section:change', { detail: current.dataset.sectionPanel }));
+        // Jump to the section holding an invalid field, otherwise the browser can't show its message.
+        document.getElementById('arr-form').addEventListener('invalid', function (e) {
+            const panel = e.target.closest('[data-section-panel]');
+            if (panel && !panel.classList.contains('active')) location.hash = panel.dataset.sectionPanel;
+        }, true);
+
+        const testButton = document.getElementById('test-arr-btn');
+        if (testButton) {
+            const result = document.getElementById('test-arr-result');
+            testButton.addEventListener('click', async function () {
+                testButton.disabled = true;
+                result.className = 'text-muted';
+                result.textContent = 'Testing…';
+                try {
+                    const data = await (await fetch(testButton.dataset.url, { method: 'POST' })).json();
+                    result.className = data.status === 'success' ? 'text-success' : 'text-danger';
+                    result.textContent = data.message;
+                } catch (error) {
+                    result.className = 'text-danger';
+                    result.textContent = `Network error: ${error}`;
+                } finally {
+                    testButton.disabled = false;
+                }
+            });
+        }
+
+        {% if arr.id in running %}
+        // Reload once the running check is done, so its results show up.
+        const poll = setInterval(async function () {
+            try {
+                const data = await (await fetch("{{ url_for('upgrade_check_status') }}")).json();
+                if (!data.running.includes({{ arr.id }})) {
+                    clearInterval(poll);
+                    location.reload();
+                }
+            } catch (error) { /* try again on the next tick */ }
+        }, 5000);
+        {% endif %}
+    })();
+</script>
+{% endblock %}

@@ -54,148 +54,46 @@
     </div>
 
     <div class="card" id="arr">
-        <div class="card-header">
-            <h3 class="card-title">Sonarr / Radarr</h3>
-            <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, to clear categories of "Not a Custom Format upgrade" downloads, and to find better releases on the <a href="{{ url_for('upgrades') }}">Upgrades</a> page.</p>
+        <div class="card-header with-actions">
+            <div>
+                <h3 class="card-title">Sonarr / Radarr</h3>
+                <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, to clear categories of "Not a Custom Format upgrade" downloads, and to find better releases for the <a href="{{ url_for('upgrades') }}">Upgrades</a> page. Open an instance to edit its connection and automations.</p>
+            </div>
+            <a href="{{ url_for('new_arr_instance') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-lg"></i>Add Sonarr / Radarr</a>
         </div>
-        <div class="card-body">
-            {% if arr_instances %}
-            <div class="table-responsive mb-4">
+        <div class="card-body px-0 pb-2">
+        {% if arr_instances %}
+            <div class="table-responsive">
                 <table class="table table-hover align-middle">
                     <thead>
-                        <tr><th>Name</th><th>Type</th><th>URL</th><th>Clear category on CF reject</th><th>Upgrade checks</th><th class="text-end"></th></tr>
+                        <tr><th>Name</th><th>Status</th><th>Type</th><th>URL</th><th>Automations</th><th class="text-end"></th></tr>
                     </thead>
                     <tbody>
                         {% for arr in arr_instances %}
+                        {% set upgrade = arr.upgrade_settings() %}
                         <tr>
-                            <td class="fw-medium">{{ arr.name }}</td>
+                            <td><a href="{{ url_for('edit_arr_instance', arr_id=arr.id) }}" class="fw-medium text-decoration-none">{{ arr.name }}</a></td>
+                            <td class="text-nowrap">{{ status_badge(arr_statuses[arr.id]) }}</td>
                             <td><span class="badge badge-outline">{{ arr.arr_type|capitalize }}</span></td>
                             <td><code>{{ arr.url }}</code></td>
                             <td>
-                                {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge bg-success">Enabled</span>{% else %}<span class="badge bg-secondary">Disabled</span>{% endif %}
+                                <div class="chip-row">
+                                {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge badge-outline">CF reject cleanup</span>{% endif %}
+                                {% if upgrade.enabled %}<span class="badge badge-outline">Upgrade checks: {{ upgrade.count }} every {{ upgrade.interval_hours }}h</span>{% endif %}
+                                {% if not arr.remove_category_on_cf_not_upgrade and not upgrade.enabled %}<span class="text-muted">—</span>{% endif %}
+                                </div>
                             </td>
-                            <td>
-                                {% set upgrade = arr.upgrade_settings() %}
-                                <a class="badge {{ 'bg-success' if upgrade.enabled else 'bg-secondary' }} text-decoration-none" href="{{ url_for('upgrades', _anchor='arr-' ~ arr.id) }}">
-                                    {% if upgrade.enabled %}{{ upgrade.count }} every {{ upgrade.interval_hours }}h{% else %}Off{% endif %}
-                                </a>
-                            </td>
-                            <td class="text-end text-nowrap">
-                                <button type="button" class="btn btn-outline-secondary btn-sm" id="test-arr-{{ arr.id }}-btn" onclick="testArr({{ arr.id }})">Test</button>
-                                <button type="button" class="btn btn-outline-secondary btn-sm"
-                                        data-arr-id="{{ arr.id }}" data-arr-name="{{ arr.name }}" data-arr-type="{{ arr.arr_type }}"
-                                        data-arr-url="{{ arr.url }}" data-arr-cf="{{ 'true' if arr.remove_category_on_cf_not_upgrade else 'false' }}"
-                                        data-action="{{ url_for('edit_arr_instance', arr_id=arr.id) }}"
-                                        onclick="editArr(this)"><i class="bi bi-pencil"></i>Edit</button>
-                                <form method="post" action="{{ url_for('delete_arr_instance', arr_id=arr.id) }}" class="d-inline" onsubmit='return confirm({{ ("Delete " ~ arr.name ~ "?")|tojson }});'>
-                                    <button type="submit" class="btn btn-ghost btn-sm" title="Delete"><i class="bi bi-trash"></i></button>
-                                </form>
+                            <td class="text-end">
+                                <a href="{{ url_for('edit_arr_instance', arr_id=arr.id) }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-pencil"></i>Edit</a>
                             </td>
                         </tr>
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
-            {% else %}
-            <p class="text-muted">No Sonarr/Radarr instances configured.</p>
-            {% endif %}
-
-            <h4 class="fs-6 fw-semibold mb-3" id="arr-form-title">Add Sonarr / Radarr</h4>
-            <form method="post" id="arr-form" action="{{ url_for('add_arr_instance') }}" data-add-action="{{ url_for('add_arr_instance') }}">
-                <div class="row g-3">
-                    <div class="col-md-3">
-                        <label for="arr_name" class="form-label">Name</label>
-                        <input type="text" class="form-control" id="arr_name" name="name" placeholder="Sonarr" required>
-                    </div>
-                    <div class="col-md-2">
-                        <label for="arr_type" class="form-label">Type</label>
-                        <select class="form-select" id="arr_type" name="arr_type">
-                            <option value="sonarr">Sonarr</option>
-                            <option value="radarr">Radarr</option>
-                        </select>
-                    </div>
-                    <div class="col-md-4">
-                        <label for="arr_url" class="form-label">URL</label>
-                        <input type="url" class="form-control" id="arr_url" name="url" placeholder="http://192.168.0.237:8989" required>
-                    </div>
-                    <div class="col-md-3">
-                        <label for="arr_api_key" class="form-label">API key</label>
-                        <input type="password" class="form-control" id="arr_api_key" name="api_key" autocomplete="new-password" required>
-                    </div>
-                </div>
-                <label class="setting-row mt-3" for="arr_cf">
-                    <div>
-                        <div class="title">Remove qBittorrent category for "Not a Custom Format upgrade" downloads</div>
-                        <div class="desc">Completed downloads this instance refuses to import only because they don't improve on existing files' custom formats get their category cleared, so they leave the queue and keep seeding. Other import errors are left alone.</div>
-                    </div>
-                    <div class="form-check form-switch"><input class="form-check-input" type="checkbox" role="switch" id="arr_cf" name="remove_category_on_cf_not_upgrade" value="true"></div>
-                </label>
-                <div class="mt-3 d-flex gap-2">
-                    <button type="submit" class="btn btn-primary" id="arr-submit-btn"><i class="bi bi-plus-lg"></i>Add</button>
-                    <button type="button" class="btn btn-outline-secondary d-none" id="arr-cancel-btn" onclick="resetArrForm()">Cancel</button>
-                </div>
-            </form>
+        {% else %}
+            <div class="empty-state"><i class="bi bi-film"></i>No Sonarr/Radarr instances yet. <a href="{{ url_for('new_arr_instance') }}">Add one</a>.</div>
+        {% endif %}
         </div>
     </div>
-{% endblock %}
-
-{% block scripts %}
-<script>
-    function editArr(btn) {
-        const form = document.getElementById('arr-form');
-        form.action = btn.dataset.action;
-        document.getElementById('arr_name').value = btn.dataset.arrName;
-        document.getElementById('arr_type').value = btn.dataset.arrType;
-        document.getElementById('arr_url').value = btn.dataset.arrUrl;
-        const apiKey = document.getElementById('arr_api_key');
-        apiKey.value = '';
-        apiKey.required = false;
-        apiKey.placeholder = 'Leave blank to keep current key';
-        document.getElementById('arr_cf').checked = btn.dataset.arrCf === 'true';
-        document.getElementById('arr-form-title').textContent = `Edit ${btn.dataset.arrName}`;
-        document.getElementById('arr-submit-btn').innerHTML = '<i class="bi bi-check2"></i>Save';
-        document.getElementById('arr-cancel-btn').classList.remove('d-none');
-        form.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-
-    function resetArrForm() {
-        const form = document.getElementById('arr-form');
-        form.reset();
-        form.action = form.dataset.addAction;
-        const apiKey = document.getElementById('arr_api_key');
-        apiKey.required = true;
-        apiKey.placeholder = '';
-        document.getElementById('arr-form-title').textContent = 'Add Sonarr / Radarr';
-        document.getElementById('arr-submit-btn').innerHTML = '<i class="bi bi-plus-lg"></i>Add';
-        document.getElementById('arr-cancel-btn').classList.add('d-none');
-    }
-
-    function testArr(id) {
-        const btn = document.getElementById(`test-arr-${id}-btn`);
-        const originalText = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm" role="status"></span>';
-        fetch(`/api/test-arr/${id}`, { method: 'POST' })
-            .then(response => response.json())
-            .then(data => {
-                const ok = data.status === 'success';
-                btn.innerHTML = ok ? data.message : 'Failed';
-                btn.classList.replace('btn-outline-secondary', ok ? 'btn-success' : 'btn-outline-danger');
-                if (!ok) alert(data.message);
-            })
-            .catch(error => {
-                btn.innerHTML = 'Error';
-                btn.classList.replace('btn-outline-secondary', 'btn-outline-danger');
-                alert('Network error: ' + error);
-            })
-            .finally(() => {
-                btn.disabled = false;
-                setTimeout(() => {
-                    btn.innerHTML = originalText;
-                    btn.classList.remove('btn-success', 'btn-outline-danger');
-                    btn.classList.add('btn-outline-secondary');
-                }, 3000);
-            });
-    }
-</script>
 {% endblock %}

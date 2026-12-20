@@ -60,9 +60,25 @@ def _get(arr, path, params=None, timeout=REQUEST_TIMEOUT):
     return _request('GET', arr, path, params=params, timeout=timeout)
 
 
-def get_system_status(arr):
+def get_system_status(arr, timeout=REQUEST_TIMEOUT):
     """Returns the arr's /system/status payload (raises on failure)."""
-    return _get(arr, 'system/status')
+    return _get(arr, 'system/status', timeout=timeout)
+
+
+# Last known status per arr instance id, for the sidebar's dots: {'status': 'Online' | 'Offline', 'version', 'app', 'error'}.
+# Kept here rather than in app.py, which is imported twice (as __main__ and by the scheduler).
+STATUS = {}
+
+
+def check_status(arr, timeout=REQUEST_TIMEOUT):
+    """Asks the arr for its version and records whether it answered."""
+    try:
+        system = get_system_status(arr, timeout=timeout)
+        status = {'status': 'Online', 'version': system.get('version'), 'app': system.get('appName')}
+    except Exception as e:
+        status = {'status': 'Offline', 'error': str(e)}
+    STATUS[arr.id] = status
+    return status
 
 
 def get_queue(arr):

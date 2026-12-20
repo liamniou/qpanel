@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import page_header, section_nav, switch_row %}
+{% from "_macros.html" import page_header, section_nav %}
 
 {% block title %}Upgrades - qPanel{% endblock %}
 
@@ -75,13 +75,10 @@
     {{ page_header('Upgrades', 'Better releases for your Sonarr/Radarr libraries, found Upgradinatorr-style: every few hours a few items are searched. Nothing is downloaded until you grab it.') }}
 
     {% if not arr_instances %}
-    <div class="card"><div class="empty-state"><i class="bi bi-arrow-up-circle"></i>No Sonarr/Radarr instances configured. <a href="{{ url_for('instances', _anchor='arr') }}">Add one</a> to check it for upgrades.</div></div>
+    <div class="card"><div class="empty-state"><i class="bi bi-arrow-up-circle"></i>No Sonarr/Radarr instances configured. <a href="{{ url_for('new_arr_instance') }}">Add one</a> to check it for upgrades.</div></div>
     {% else %}
-    {% set check_sections = [] %}
-    {% for arr in arr_instances %}{% set _ = check_sections.append(('arr-' ~ arr.id, arr.name, 'bi-film' if arr.arr_type == 'radarr' else 'bi-tv')) %}{% endfor %}
     {% set groups = [('Releases', [('found', 'Found', 'bi-stars', candidates.new|length), ('dismissed', 'Dismissed', 'bi-eye-slash', candidates.dismissed|length),
-                                   ('grabbed', 'Grabbed', 'bi-download', candidates.grabbed|length)]),
-                     ('Checks', check_sections)] %}
+                                   ('grabbed', 'Grabbed', 'bi-download', candidates.grabbed|length)])] %}
     <div class="sectioned sectioned-wide" data-sectioned="found">
         {{ section_nav(groups, 'Upgrades') }}
 
@@ -101,12 +98,21 @@
                         {% if candidates.new|length > 10 %}<input type="search" class="form-control form-control-sm upgrade-filter" placeholder="Filter" aria-label="Filter found upgrades" data-filter-for="found-table">{% endif %}
                     </div>
                     <div class="card-body px-0 pb-2">
+                        <div class="chip-row px-4 pb-3">
+                        {% for arr in arr_instances %}
+                            {% set s = arr.upgrade_settings() %}
+                            {% set last = arr.upgrade_last %}
+                            <a class="badge {{ 'bg-warning' if arr.id in running else ('bg-success' if s.enabled else 'badge-outline') }} text-decoration-none" href="{{ url_for('edit_arr_instance', arr_id=arr.id, _anchor='upgrades') }}" title="Upgrade check settings of {{ arr.name }}">
+                                {{ arr.name }}: {% if arr.id in running %}checking now{% elif s.enabled %}checks every {{ s.interval_hours }}h{% else %}checks off{% endif %}{% if last and last.round_size %} · {{ '{:,}'.format(last.round_checked) }}/{{ '{:,}'.format(last.round_size) }} this round{% endif %}
+                            </a>
+                        {% endfor %}
+                        </div>
                         {% if candidates.new %}
                             {{ candidate_table(candidates.new, 'new', 'found-table') }}
                         {% else %}
                             <div class="empty-state"><i class="bi bi-stars"></i>
-                                {% if arr_instances|selectattr('upgrade_enabled')|list %}No upgrades found yet. Checks run every few hours, or use <em>Check now</em> on an instance.
-                                {% else %}No upgrades found yet. Turn on checks for an instance under <em>Checks</em>.{% endif %}
+                                {% if arr_instances|selectattr('upgrade_enabled')|list %}No upgrades found yet. Checks run every few hours, or use <em>Check now</em> on a Sonarr/Radarr instance's page.
+                                {% else %}No upgrades found yet. Turn on <em>Upgrade checks</em> on a Sonarr/Radarr instance's page.{% endif %}
                             </div>
                         {% endif %}
                     </div>
@@ -139,116 +145,6 @@
                 </div>
             </section>
 
-            {% for arr in arr_instances %}
-            {% set s = arr.upgrade_settings() %}
-            {% set last = arr.upgrade_last %}
-            {% set opts = options[arr.id] %}
-            {% set noun = arr.item_label %}
-            {% set singular = 'movie' if arr.arr_type == 'radarr' else 'series' %}
-            {% set next_run = arr.upgrade_next_run %}
-            <section data-section-panel="arr-{{ arr.id }}">
-                <div class="card">
-                    <div class="card-header with-actions">
-                        <div>
-                            <h3 class="card-title">{{ arr.name }}</h3>
-                            <p class="card-description">
-                                {% if s.enabled %}Checks {{ s.count }} {{ noun }} every {{ s.interval_hours }} hour{{ '' if s.interval_hours == 1 else 's' }}.{% else %}Scheduled checks are off; <em>Check now</em> still works.{% endif %}
-                                Each {{ singular if arr.arr_type == 'radarr' else 'monitored season' }} is one interactive search on every indexer.
-                                {% if release_budgets.get(arr.arr_type) %}{{ arr.name }} keeps search results in memory for 30 minutes, so a check stops once its searches have returned {{ '{:,}'.format(release_budgets[arr.arr_type]) }} releases and finishes that series in the next check.{% endif %}
-                            </p>
-                        </div>
-                        <form method="post" action="{{ url_for('check_upgrades_now', arr_id=arr.id) }}">
-                            <button type="submit" class="btn btn-outline-secondary btn-sm" {% if arr.id in running %}disabled{% endif %}><i class="bi bi-search"></i>Check now</button>
-                        </form>
-                    </div>
-                    <div class="card-body">
-                        <dl class="upgrade-status">
-                            <dt>Status</dt>
-                            <dd>
-                                {% if arr.id in running %}<span class="badge bg-warning"><span class="spinner-border spinner-border-sm" role="status"></span>Checking now</span>
-                                {% elif s.enabled %}<span class="badge bg-success">On</span>
-                                {% else %}<span class="badge bg-secondary">Off</span>{% endif %}
-                            </dd>
-                            <dt>Last check</dt>
-                            <dd>
-                                {% if arr.upgrade_last_run %}
-                                    <span class="log-time">{{ arr.upgrade_last_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
-                                    {% if last %}<div class="{{ '' if last.ok else 'text-danger' }}">{{ last.message }}</div>{% endif %}
-                                    {% if last and last.get('items') %}<div class="small text-muted">{{ last.get('items')|join(', ') }}</div>{% endif %}
-                                    {% if last and last.get('errors') %}{% for error in last.get('errors') %}<div class="small text-danger">{{ error }}</div>{% endfor %}{% endif %}
-                                {% else %}Never{% endif %}
-                            </dd>
-                            {% if last and last.round_size %}
-                            <dt>This round</dt>
-                            <dd>
-                                {{ '{:,}'.format(last.round_checked) }} of {{ '{:,}'.format(last.round_size) }} {{ noun }} checked
-                                <div class="progress upgrade-progress" role="progressbar" aria-label="Round progress" aria-valuenow="{{ last.round_checked }}" aria-valuemin="0" aria-valuemax="{{ last.round_size }}">
-                                    <div class="progress-bar" style="width: {{ (100 * last.round_checked / last.round_size)|round(1) }}%"></div>
-                                </div>
-                            </dd>
-                            {% endif %}
-                            <dt>Next check</dt>
-                            <dd>
-                                {% if not s.enabled %}—
-                                {% elif next_run and next_run > now %}<span class="log-time">{{ next_run.strftime('%Y-%m-%d %H:%M') }} UTC</span>
-                                {% else %}Within a few minutes{% endif %}
-                            </dd>
-                        </dl>
-
-                        <form method="post" action="{{ url_for('save_upgrade_settings', arr_id=arr.id) }}" class="mt-4">
-                            {{ switch_row('upgrade_enabled', 'Check for upgrades', 'Every few hours, search a few random ' ~ noun ~ " that haven't been checked in this round and list better releases under Found.", s.enabled, id='upgrade_enabled_' ~ arr.id) }}
-                            <div class="row g-3 mt-1">
-                                <div class="col-sm-6 col-lg-3">
-                                    <label class="form-label" for="upgrade_count_{{ arr.id }}">{{ noun|capitalize }} per check</label>
-                                    <input type="number" class="form-control" id="upgrade_count_{{ arr.id }}" name="upgrade_count" value="{{ s.count }}" min="1" max="{{ max_count }}" required>
-                                </div>
-                                <div class="col-sm-6 col-lg-3">
-                                    <label class="form-label" for="upgrade_interval_{{ arr.id }}">Hours between checks</label>
-                                    <input type="number" class="form-control" id="upgrade_interval_{{ arr.id }}" name="upgrade_interval_hours" value="{{ s.interval_hours }}" min="1" max="{{ max_interval }}" required>
-                                </div>
-                                <div class="col-sm-6 col-lg-3">
-                                    <label class="form-label" for="upgrade_status_{{ arr.id }}">Status</label>
-                                    <select class="form-select" id="upgrade_status_{{ arr.id }}" name="upgrade_status">
-                                        {% for value, label in status_options[arr.arr_type] %}<option value="{{ value }}" {% if value == s.status %}selected{% endif %}>{{ label }}</option>{% endfor %}
-                                    </select>
-                                </div>
-                                <div class="col-sm-6 col-lg-3">
-                                    <label class="form-label" for="upgrade_profile_{{ arr.id }}">Quality profile</label>
-                                    <select class="form-select" id="upgrade_profile_{{ arr.id }}" name="upgrade_quality_profile_id">
-                                        <option value="">All profiles</option>
-                                        {% for profile in opts.profiles %}<option value="{{ profile.id }}" {% if profile.id == s.quality_profile_id %}selected{% endif %}>{{ profile.name }}</option>{% endfor %}
-                                        {% if s.quality_profile_id and s.quality_profile_id not in opts.profiles|map(attribute='id')|list %}<option value="{{ s.quality_profile_id }}" selected>Profile #{{ s.quality_profile_id }}</option>{% endif %}
-                                    </select>
-                                </div>
-                                <div class="col-sm-6">
-                                    <label class="form-label" for="upgrade_tag_{{ arr.id }}">Tag for checked {{ noun }}</label>
-                                    <input type="text" class="form-control font-mono" id="upgrade_tag_{{ arr.id }}" name="upgrade_tag" value="{{ s.tag }}" pattern="[A-Za-z0-9\-]+" required>
-                                    <div class="form-text">Added in {{ arr.name }} to every checked {{ singular }} (and created if it doesn't exist), so each one is checked once per round. Use a tag nothing else uses: a new round removes it from all {{ noun }}.</div>
-                                </div>
-                                <div class="col-sm-6">
-                                    <label class="form-label" for="upgrade_ignore_tag_{{ arr.id }}">Skip {{ noun }} with tag</label>
-                                    <select class="form-select font-mono" id="upgrade_ignore_tag_{{ arr.id }}" name="upgrade_ignore_tag">
-                                        <option value="">None</option>
-                                        {% for tag in opts.tags if tag != s.tag %}<option value="{{ tag }}" {% if tag == s.ignore_tag %}selected{% endif %}>{{ tag }}</option>{% endfor %}
-                                        {% if s.ignore_tag and s.ignore_tag not in opts.tags %}<option value="{{ s.ignore_tag }}" selected>{{ s.ignore_tag }}</option>{% endif %}
-                                    </select>
-                                    <div class="form-text">Tag {{ noun }} with it in {{ arr.name }} to keep them out of checks and off this page.</div>
-                                </div>
-                            </div>
-                            <div class="mt-3">
-                                {{ switch_row('upgrade_restart_rounds', 'Start a new round when every ' ~ singular ~ ' has been checked',
-                                              'Removes the tag from all ' ~ noun ~ ' and starts over. When off, checks stop until you remove the tag yourself.',
-                                              s.restart_rounds, id='upgrade_restart_rounds_' ~ arr.id) }}
-                            </div>
-                            {% if opts.error %}<div class="alert alert-warning mt-3 mb-0">Couldn't load quality profiles and tags from {{ arr.name }}: {{ opts.error }}</div>{% endif %}
-                            <div class="d-flex justify-content-end mt-3">
-                                <button type="submit" class="btn btn-primary"><i class="bi bi-check2"></i>Save</button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
-            </section>
-            {% endfor %}
         </div>
     </div>
     {% endif %}

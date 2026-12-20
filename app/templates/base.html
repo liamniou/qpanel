@@ -11,7 +11,7 @@
 <body>
 {% set nav_items = [
     ('index', 'Dashboard', 'bi-house-door', ['index']),
-    ('instances', 'Instances', 'bi-hdd-stack', ['instances', 'new_instance']),
+    ('instances', 'Instances', 'bi-hdd-stack', ['instances', 'new_instance', 'new_arr_instance']),
     ('rules', 'Seeding rules', 'bi-sliders', ['rules', 'edit_rule']),
     ('upgrades', 'Upgrades', 'bi-arrow-up-circle', ['upgrades']),
     ('activity', 'Activity', 'bi-activity', ['activity']),
@@ -37,6 +37,17 @@
         {% else %}
             <p class="sidebar-empty">No instances yet</p>
         {% endfor %}
+        {% if sidebar_arr_instances %}
+        <p class="sidebar-label mt-3">Sonarr / Radarr</p>
+        {% for arr in sidebar_arr_instances %}
+            {% set st = arr_status_cache.get(arr.id) %}
+            {% set is_active = request.endpoint == 'edit_arr_instance' and (request.view_args or {}).get('arr_id') == arr.id %}
+            <a class="sidebar-link sidebar-instance {% if is_active %}active{% endif %}" href="{{ url_for('edit_arr_instance', arr_id=arr.id) }}" title="{{ arr.name }}">
+                <i class="bi {{ 'bi-film' if arr.arr_type == 'radarr' else 'bi-tv' }}"></i><span class="name">{{ arr.name }}</span>
+                <span class="status-dot {% if st %}{{ 'online' if st.status == 'Online' else 'offline' }}{% endif %}" title="{{ st.status if st else 'Unknown' }}"></span>
+            </a>
+        {% endfor %}
+        {% endif %}
     </nav>
     <div class="sidebar-footer">
         <span>qPanel</span>

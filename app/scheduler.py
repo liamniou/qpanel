@@ -1,5 +1,6 @@
 from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, TrackerSeedTime, record_instance_status
 from qbt_client import get_client, get_all_torrents
+import arr_client
 import metrics
 from flask import flash
 import logging
@@ -62,6 +63,13 @@ def run_all_jobs():
                 metrics.record_torrents(instance.id, None)
                 logger.error(f"Error fetching torrents from '{instance.name}': {e}")
         timer.lap('fetch')
+
+        # Phase 1b: Sonarr/Radarr status, shown in the sidebar
+        for arr in ArrInstance.query.all():
+            status = arr_client.check_status(arr, timeout=10)
+            if status['status'] != 'Online':
+                logger.warning(f"Could not reach '{arr.name}': {status['error']}")
+        timer.lap('arr_status')
         
         # Phase 2: Run tag_unregistered_torrents
         logger.info("Phase 2: Checking for unregistered torrents...")
