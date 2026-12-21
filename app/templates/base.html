@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=config.ASSET_VERSION) }}">
 </head>
 <body>
+<div class="page-progress" id="page-progress" aria-hidden="true"></div>
 {% set nav_items = [
     ('index', 'Dashboard', 'bi-house-door', ['index']),
     ('instances', 'Instances', 'bi-hdd-stack', ['instances', 'new_instance', 'new_arr_instance']),
@@ -86,6 +87,72 @@
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
+        // Loading feedback: a bar at the top while the next page loads, and a spinner on the button that submitted
+        // the form. Both appear after a moment, so fast pages don't flash them. Pages call pageProgress.start()
+        // before reloading themselves.
+        const pageProgress = (function () {
+            const bar = document.getElementById('page-progress');
+            let showTimer, resetTimer, busyButton = null, submittingForm = null;
+
+            function stop() {
+                clearTimeout(showTimer);
+                clearTimeout(resetTimer);
+                bar.classList.remove('active');
+                if (busyButton) {
+                    busyButton.classList.remove('is-busy');
+                    busyButton.removeAttribute('aria-busy');
+                }
+                if (submittingForm) delete submittingForm.dataset.submitting;
+                busyButton = submittingForm = null;
+            }
+
+            function start(button, form) {
+                stop();
+                busyButton = button || null;
+                submittingForm = form || null;
+                if (submittingForm) submittingForm.dataset.submitting = '';
+                showTimer = setTimeout(function () {
+                    bar.classList.add('active');
+                    if (busyButton) {
+                        busyButton.classList.add('is-busy');
+                        busyButton.setAttribute('aria-busy', 'true');
+                    }
+                }, 150);
+                // If loading is stopped in the browser (Esc), the page stays: don't leave its form blocked.
+                resetTimer = setTimeout(stop, 30000);
+            }
+
+            // Links to other pages, but not new tabs, downloads or sections of this page.
+            document.addEventListener('click', function (e) {
+                const link = e.target.closest('a[href]');
+                if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if ((link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+                const url = new URL(link.href);
+                const samePage = url.href.split('#')[0] === location.href.split('#')[0];
+                if (url.origin !== location.origin || (samePage && url.href.includes('#'))) return;
+                // Checked once all handlers ran: one may have prevented the navigation.
+                setTimeout(function () { if (!e.defaultPrevented) start(); });
+            });
+
+            // Form submits (after any onsubmit confirm). A POST form ignores further submits while it's on its way.
+            document.addEventListener('submit', function (e) {
+                const form = e.target;
+                if (form.method === 'dialog' || (form.target && form.target !== '_self')) return;
+                const post = form.method === 'post';
+                if (post && 'submitting' in form.dataset) {
+                    e.preventDefault();
+                    return;
+                }
+                const button = e.submitter && e.submitter.classList.contains('btn') ? e.submitter : null;
+                setTimeout(function () { if (!e.defaultPrevented) start(button, post ? form : null); });
+            });
+
+            // Back/forward may restore this page as it was left, loading state included.
+            window.addEventListener('pageshow', function (e) { if (e.persisted) stop(); });
+
+            return { start, stop };
+        })();
+
         // Sectioned pages (qui-style): left section menu / mobile select switch panels; state is kept in the URL hash.
         document.querySelectorAll('[data-sectioned]').forEach(function (root) {
             const buttons = root.querySelectorAll('[data-section]');

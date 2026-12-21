@@ -76,7 +76,7 @@
         {% if arr_instances|length > 1 or arr_filter %}
         <form method="get" action="{{ url_for('upgrades') }}">
             <select class="form-select form-select-sm" name="arr_id" aria-label="Filter by Sonarr/Radarr instance"
-                    onchange="this.form.action = this.form.action.split('#')[0] + location.hash; this.form.submit()">
+                    onchange="this.form.action = this.form.action.split('#')[0] + location.hash; this.form.requestSubmit()">
                 <option value="">All Sonarr/Radarr instances</option>
                 {% for arr in arr_instances %}<option value="{{ arr.id }}" {% if arr.id == arr_filter %}selected{% endif %}>{{ arr.name }}</option>{% endfor %}
             </select>
@@ -191,6 +191,7 @@
                 if (data.status !== 'success') {
                     if (data.reload) {
                         alert(data.message);
+                        pageProgress.start();
                         location.reload();
                         return;
                     }
@@ -202,6 +203,7 @@
                     return;
                 }
                 if (action === 'recheck') {
+                    pageProgress.start();
                     location.reload();
                     return;
                 }
@@ -237,6 +239,7 @@
                     const data = await (await fetch("{{ url_for('upgrade_check_status') }}")).json();
                     if (!running.some(id => data.running.includes(id))) {
                         clearInterval(poll);
+                        pageProgress.start();
                         location.reload();
                     }
                 } catch (error) { /* try again on the next tick */ }

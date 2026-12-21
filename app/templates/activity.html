@@ -20,7 +20,7 @@
                         </div>
                         <div class="d-flex gap-2 align-items-center">
                             <form method="get" action="{{ url_for('activity') }}">
-                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.submit()" aria-label="Filter by instance">
+                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.requestSubmit()" aria-label="Filter by instance">
                                     <option value="">All instances</option>
                                     {% for inst in instances %}<option value="{{ inst.id }}" {% if inst.id == instance_filter %}selected{% endif %}>{{ inst.name }}</option>{% endfor %}
                                 </select>
@@ -79,7 +79,7 @@
                         <div class="d-flex gap-2 align-items-center">
                             <form method="get" action="{{ url_for('activity') }}">
                                 <input type="hidden" name="tab" value="orphaned">
-                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.submit()" aria-label="Filter by instance">
+                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.requestSubmit()" aria-label="Filter by instance">
                                     <option value="">All instances</option>
                                     {% for inst in instances %}<option value="{{ inst.id }}" {% if inst.id == instance_filter %}selected{% endif %}>{{ inst.name }}</option>{% endfor %}
                                 </select>

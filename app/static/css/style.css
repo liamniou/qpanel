@@ -362,6 +362,8 @@ textarea.form-control { font-family: var(--font-mono); font-size: 0.8125rem; }
   color: var(--muted-foreground);
   margin: 0;
 }
+/* Leave the sidebar usable while the overlay is up */
+@media (min-width: 768px) { .loading-overlay { left: var(--sidebar-width); width: auto; right: 0; } }
 
 /* Multi-select dropdown styles */
 .multi-select-dropdown {
@@ -466,3 +468,24 @@ textarea.form-control { font-family: var(--font-mono); font-size: 0.8125rem; }
 .upgrade-status dd { margin: 0; min-width: 0; }
 .upgrade-progress { height: 0.375rem; max-width: 24rem; margin-top: 0.375rem; background: var(--muted); }
 .upgrade-progress .progress-bar { background: var(--primary); }
+
+/* Loading feedback (base.html): a bar at the top while the next page loads, and a spinner in place of the
+   icon of the button that submitted a form or started a background request. */
+.page-progress {
+  position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 2000; pointer-events: none;
+  background: var(--primary); box-shadow: 0 0 8px color-mix(in oklch, var(--primary) 60%, transparent);
+  transform-origin: left; transform: scaleX(0); opacity: 0;
+}
+/* Quick at first, then ever slower: it never reaches the end, the next page replaces it. */
+.page-progress.active { opacity: 1; transform: scaleX(0.92); transition: transform 20s cubic-bezier(0.05, 0.75, 0.1, 1), opacity 0.15s; }
+.btn.is-busy { pointer-events: none; }
+.btn.is-busy > .bi { display: none; }
+.btn.is-busy::before {
+  content: ''; flex: none; width: 1em; height: 1em; border-radius: 50%;
+  border: 0.15em solid currentColor; border-right-color: transparent;
+  animation: spinner-border 0.75s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-progress.active { transform: scaleX(0.6); transition: opacity 0.15s; }
+  .btn.is-busy::before { animation-duration: 1.5s; }
+}

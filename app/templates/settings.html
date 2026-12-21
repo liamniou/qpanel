@@ -179,6 +179,7 @@
             // Adds trackers found on the qBittorrent instances to the configured ones (rendered by the server), keeping typed values.
             function loadTrackers(refresh) {
                 refreshBtn.disabled = true;
+                refreshBtn.classList.add('is-busy');
                 status.textContent = 'Loading trackers from qBittorrent…';
                 const cleared = refresh ? fetch("{{ url_for('refresh_rule_options') }}", { method: 'POST' }) : Promise.resolve();
                 cleared
@@ -199,7 +200,10 @@
                             : 'No trackers found. Are your qBittorrent instances online?';
                     })
                     .catch(() => { status.textContent = 'Could not load trackers from qBittorrent; only configured trackers are listed.'; })
-                    .finally(() => { refreshBtn.disabled = false; });
+                    .finally(() => {
+                        refreshBtn.disabled = false;
+                        refreshBtn.classList.remove('is-busy');
+                    });
             }
 
             refreshBtn.addEventListener('click', () => loadTrackers(true));

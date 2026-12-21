@@ -244,6 +244,7 @@
             const result = document.getElementById('test-arr-result');
             testButton.addEventListener('click', async function () {
                 testButton.disabled = true;
+                testButton.classList.add('is-busy');
                 result.className = 'text-muted';
                 result.textContent = 'Testing…';
                 try {
@@ -255,6 +256,7 @@
                     result.textContent = `Network error: ${error}`;
                 } finally {
                     testButton.disabled = false;
+                    testButton.classList.remove('is-busy');
                 }
             });
         }
@@ -266,6 +268,7 @@
                 const data = await (await fetch("{{ url_for('upgrade_check_status') }}")).json();
                 if (!data.running.includes({{ arr.id }})) {
                     clearInterval(poll);
+                    pageProgress.start();
                     location.reload();
                 }
             } catch (error) { /* try again on the next tick */ }
