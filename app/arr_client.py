@@ -4,6 +4,7 @@ Sonarr/Radarr API helpers for qPanel.
 
 import json
 import logging
+import time
 import requests
 
 logger = logging.getLogger(__name__)
@@ -49,8 +50,12 @@ def _raise_for_status(response):
     raise ArrError(response.status_code, f"HTTP {response.status_code}: {message}")
 
 
+# Keeps connections to the arrs open between calls: a new HTTPS connection costs a handshake each time.
+_session = requests.Session()
+
+
 def _request(method, arr, path, params=None, json_body=None, timeout=REQUEST_TIMEOUT):
-    response = requests.request(method, _url(arr, path), headers={'X-Api-Key': arr.api_key},
+    response = _session.request(method, _url(arr, path), headers={'X-Api-Key': arr.api_key},
                                 params=params, json=json_body, timeout=timeout)
     _raise_for_status(response)
     return response.json() if response.content else None
@@ -65,8 +70,8 @@ def get_system_status(arr, timeout=REQUEST_TIMEOUT):
     return _get(arr, 'system/status', timeout=timeout)
 
 
-# Last known status per arr instance id, for the sidebar's dots: {'status': 'Online' | 'Offline', 'version', 'app', 'error'}.
-# Kept here rather than in app.py, which is imported twice (as __main__ and by the scheduler).
+# Last known status per arr instance id, for the sidebar's dots: {'status': 'Online' | 'Offline', 'version', 'app', 'error',
+# 'checked_at'}. Kept here rather than in app.py, which is imported twice (as __main__ and by the scheduler).
 STATUS = {}
 
 
@@ -77,8 +82,39 @@ def check_status(arr, timeout=REQUEST_TIMEOUT):
         status = {'status': 'Online', 'version': system.get('version'), 'app': system.get('appName')}
     except Exception as e:
         status = {'status': 'Offline', 'error': str(e)}
+    status['checked_at'] = time.time()
     STATUS[arr.id] = status
     return status
+
+
+def recent_status(arr, max_age, timeout=REQUEST_TIMEOUT):
+    """The status recorded in the last max_age seconds, or a fresh one."""
+    status = STATUS.get(arr.id)
+    if status and time.time() - status.get('checked_at', 0) < max_age:
+        return status
+    return check_status(arr, timeout=timeout)
+
+
+# What pages show about an arr that rarely changes, e.g. its tags: {(arr id, name): (connection details, time, value)}
+_cache = {}
+
+
+def cached(arr, name, max_age, fetch):
+    """fetch()'s value from the last max_age seconds, or a new one; a change of URL or API key starts over."""
+    details = (arr.url, arr.api_key)
+    kept = _cache.get((arr.id, name))
+    if kept and kept[0] == details and time.time() - kept[1] < max_age:
+        return kept[2]
+    value = fetch()
+    _cache[(arr.id, name)] = (details, time.time(), value)
+    return value
+
+
+def forget(arr_id):
+    """Drops the status and cached values of the arr, e.g. after its connection details changed."""
+    STATUS.pop(arr_id, None)
+    for key in [key for key in _cache if key[0] == arr_id]:
+        _cache.pop(key, None)
 
 
 def get_queue(arr):

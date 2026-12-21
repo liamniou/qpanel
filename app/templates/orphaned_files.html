@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import page_header %}
+
+{% block title %}Orphaned files - qPanel{% endblock %}
+
+{% block content %}
+    {% set filtered = instances|selectattr('id', 'equalto', instance_filter)|first if instance_filter else none %}
+    {% call page_header('Orphaned files', 'Files on disk that no torrent uses, found by the orphaned files scan of your qBittorrent instances. Turn the scan on in each instance\'s Orphaned files section.') %}
+        <form method="get" action="{{ url_for('orphaned_files') }}">
+            <select class="form-select form-select-sm" name="instance_id" onchange="this.form.requestSubmit()" aria-label="Filter by instance">
+                <option value="">All instances</option>
+                {% for inst in instances %}<option value="{{ inst.id }}" {% if inst.id == instance_filter %}selected{% endif %}>{{ inst.name }}</option>{% endfor %}
+            </select>
+        </form>
+        {% if orphaned_files %}
+        <form method="post" action="{{ url_for('clear_orphaned_files') }}" onsubmit='return confirm({{ ("Clear the orphaned file entries of " ~ filtered.name ~ "?" if filtered else "Clear all orphaned file entries?")|tojson }});'>
+            {% if filtered %}<input type="hidden" name="instance_id" value="{{ filtered.id }}">{% endif %}
+            <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i>{{ 'Clear' if filtered else 'Clear all' }}</button>
+        </form>
+        {% endif %}
+    {% endcall %}
+
+    <div class="chip-row mb-4">
+    {% for inst in instances if not instance_filter or inst.id == instance_filter %}
+        <a class="badge {{ 'bg-success' if inst.orphaned_scan_enabled else 'badge-outline' }} text-decoration-none" href="{{ url_for('edit_instance', instance_id=inst.id, _anchor='orphaned') }}">
+            {{ inst.name }}: scan {{ 'on' if inst.orphaned_scan_enabled else 'off' }}
+        </a>
+    {% endfor %}
+    </div>
+
+    {% include "_orphaned_results.html" %}
+{% endblock %}
+
+{% block scripts %}
+{% include "_orphaned_scripts.html" %}
+{% endblock %}

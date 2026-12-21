@@ -6,9 +6,11 @@ import time
 import json
 import os
 import re
+import threading
 from urllib.parse import urlparse
 import metrics
-from qbt_client import get_client, get_all_torrents
+import arr_client
+from qbt_client import get_client, get_all_torrents, status_client, forget_status_client
 from apscheduler.schedulers.background import BackgroundScheduler
 from datetime import datetime, timedelta
 
@@ -62,6 +64,8 @@ app.config['SQLALCHEMY_DATABASE_URI'] = f"sqlite:///{os.path.join(DATA_DIR, 'qpa
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 # Cache-busting token for static assets so browsers pick up CSS changes after an upgrade.
 app.config['ASSET_VERSION'] = int(os.path.getmtime(os.path.join(BASE_DIR, 'static', 'css', 'style.css')))
+# Static URLs carry ASSET_VERSION, so browsers can keep the files instead of asking for them again on every page.
+app.config['SEND_FILE_MAX_AGE_DEFAULT'] = 365 * 24 * 3600
 db = SQLAlchemy(app)
 migrate = Migrate(app, db)
 
@@ -126,7 +130,7 @@ class TelegramMessage(db.Model):
 
 class ActionLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow, nullable=False, index=True)
     instance_id = db.Column(db.Integer, db.ForeignKey('instance.id'), nullable=False)
     action = db.Column(db.String(255), nullable=False)
     details = db.Column(db.Text, nullable=True)
@@ -223,18 +227,25 @@ class OrphanedFile(db.Model):
 
 # Last known connection status per instance, shown as sidebar dots without querying qBittorrent on every page.
 INSTANCE_STATUS_CACHE = {}
+# Pages ask an instance found offline again only after this many seconds, rather than each waiting for its timeout.
+OFFLINE_RECHECK_SECONDS = 30
 
 def record_instance_status(instance_id, status):
+    status['checked_at'] = time.time()
     INSTANCE_STATUS_CACHE[instance_id] = status
     return status
 
 def get_instance_status(instance):
-    client = get_client(instance)
+    cached = INSTANCE_STATUS_CACHE.get(instance.id)
+    if cached and cached['status'] != 'Online' and time.time() - cached.get('checked_at', 0) < OFFLINE_RECHECK_SECONDS:
+        return cached
+    client = status_client(instance)
     if not client:
         return record_instance_status(instance.id, {'status': 'Offline', 'error': 'Could not connect. Check logs for details.'})
     try:
         return record_instance_status(instance.id, {'status': 'Online', 'version': client.app_version()})
     except Exception as e:
+        forget_status_client(instance.id)
         return record_instance_status(instance.id, {'status': 'Offline', 'error': f'An unexpected error occurred: {e}'})
 
 @app.context_processor
@@ -247,16 +258,34 @@ def inject_sidebar():
         'arr_status_cache': arr_client.STATUS,
     }
 
+def _orphaned_totals():
+    """{qBittorrent instance id: (orphaned files, their total size)}"""
+    return {instance_id: (count, size or 0) for instance_id, count, size in db.session.execute(
+        db.select(OrphanedFile.instance_id, db.func.count(OrphanedFile.id), db.func.sum(OrphanedFile.file_size))
+        .group_by(OrphanedFile.instance_id)
+    ).all()}
+
+def _upgrade_counts():
+    """{arr instance id: releases found by the upgrade checks that are neither grabbed nor dismissed}"""
+    return dict(db.session.execute(
+        db.select(UpgradeCandidate.arr_instance_id, db.func.count(UpgradeCandidate.id))
+        .where(UpgradeCandidate.status == 'new')
+        .group_by(UpgradeCandidate.arr_instance_id)
+    ).all())
+
 @app.route('/')
 def index():
     instances = Instance.query.all()
     instance_statuses = {instance.id: get_instance_status(instance) for instance in instances}
+    arr_instances = ArrInstance.query.order_by(ArrInstance.name).all()
     logs = ActionLog.query.order_by(ActionLog.timestamp.desc()).limit(10).all()
     return render_template('index.html',
                            instances=instances,
                            instance_statuses=instance_statuses,
-                           orphaned_count=OrphanedFile.query.count(),
-                           upgrade_count=UpgradeCandidate.query.filter_by(status='new').count(),
+                           orphaned_counts={instance_id: count for instance_id, (count, _) in _orphaned_totals().items()},
+                           arr_instances=arr_instances,
+                           arr_statuses={arr.id: arr_client.recent_status(arr, ARR_STATUS_MAX_AGE, timeout=5) for arr in arr_instances},
+                           upgrade_counts=_upgrade_counts(),
                            logs=logs)
 
 @app.route('/instances/<int:instance_id>/assign-rule', methods=['POST'])
@@ -326,33 +355,21 @@ def move_instance_rule(instance_id, rule_id, direction):
     return redirect(url_for('edit_instance', instance_id=instance.id, _anchor='rules'))
 
 LOGS_PER_PAGE = 100
-ACTIVITY_TABS = ('logs', 'orphaned')
 
 @app.route('/activity')
 def activity():
-    tab = request.args.get('tab', 'logs')
-    if tab not in ACTIVITY_TABS:
-        tab = 'logs'
-    instances = Instance.query.all()
-
-    instance_filter = request.args.get('instance_id', type=int)
-    logs_query = ActionLog.query
-    if instance_filter:
-        logs_query = logs_query.filter_by(instance_id=instance_filter)
-    logs = logs_query.order_by(ActionLog.timestamp.desc()).paginate(
-        page=request.args.get('page', 1, type=int), per_page=LOGS_PER_PAGE, error_out=False)
-
-    orphaned_query = OrphanedFile.query
-    if instance_filter:
-        orphaned_query = orphaned_query.filter_by(instance_id=instance_filter)
-    orphaned = orphaned_query.order_by(OrphanedFile.timestamp.desc()).all()
-    return render_template('activity.html',
-                           tab=tab,
-                           instances=instances,
-                           instance_filter=instance_filter,
-                           logs=logs,
-                           orphaned_files=orphaned,
-                           grouped_files=group_orphaned_files_by_directory(orphaned))
+    """The old Activity page: its logs are under Settings now, and its orphaned files have their own page."""
+    instance_id = request.args.get('instance_id', type=int)
+    orphaned_url = url_for('orphaned_files', instance_id=instance_id)
+    if request.args.get('tab') == 'orphaned':
+        return redirect(orphaned_url)
+    logs_url = url_for('settings', page=request.args.get('page', type=int), instance_id=instance_id, _anchor='logs')
+    # It also kept the section in the URL's #fragment, which never reaches the server: e.g. /activity#orphaned.
+    return Response(
+        '<!DOCTYPE html><meta charset="utf-8"><meta name="color-scheme" content="dark"><title>qPanel</title>'
+        f'<script>location.replace(location.hash === "#orphaned" ? {json.dumps(orphaned_url)} : {json.dumps(logs_url)});</script>'
+        f'<noscript><meta http-equiv="refresh" content="0; url={logs_url}"></noscript>',
+        mimetype='text/html')
 
 @app.route('/logs/clear', methods=['POST'])
 def clear_logs():
@@ -363,7 +380,7 @@ def clear_logs():
     except Exception as e:
         db.session.rollback()
         flash(f'Error clearing logs: {e}', 'danger')
-    return redirect(url_for('activity', tab='logs'))
+    return redirect(url_for('settings', _anchor='logs'))
 
 @app.route('/telegram/clear', methods=['POST'])
 def clear_telegram_messages():
@@ -434,8 +451,17 @@ def settings():
         flash('Settings saved successfully! Please restart the application for the new interval to take effect.', 'success')
         return redirect(url_for('settings', _anchor=anchor))
 
+    instance_filter = request.args.get('instance_id', type=int)
+    logs_query = ActionLog.query
+    if instance_filter:
+        logs_query = logs_query.filter_by(instance_id=instance_filter)
+    logs = logs_query.order_by(ActionLog.timestamp.desc()).paginate(
+        page=request.args.get('page', 1, type=int), per_page=LOGS_PER_PAGE, error_out=False)
     return render_template('settings.html', settings=load_settings(),
-                           tracker_seed_times=TrackerSeedTime.query.order_by(TrackerSeedTime.tracker).all())
+                           tracker_seed_times=TrackerSeedTime.query.order_by(TrackerSeedTime.tracker).all(),
+                           instances=Instance.query.order_by(Instance.name).all(),
+                           instance_filter=instance_filter,
+                           logs=logs)
 
 ARR_TYPES = ('sonarr', 'radarr')
 ARR_SECTIONS = ('connection', 'queue', 'upgrades', 'danger')
@@ -505,20 +531,25 @@ def _arr_form_values(arr, errors):
     values['upgrade'] = _upgrade_form_values(arr, errors) if arr.id is not None else arr.upgrade_settings()
     return values
 
+# Sonarr/Radarr pages reuse a status checked this recently (the scheduler refreshes it too), and quality profiles
+# and tags fetched this recently, in seconds: each call to an arr behind Cloudflare takes ~100 ms.
+ARR_STATUS_MAX_AGE = 60
+ARR_OPTIONS_MAX_AGE = 300
+
 def _upgrade_options(arr, status):
     """Quality profiles and tags for the upgrade check settings; 'error' if the arr couldn't be reached."""
-    from arr_client import get_quality_profiles, get_tags
     if status.get('status') != 'Online':
         return {'profiles': [], 'tags': [], 'error': status.get('error') or 'not reachable'}
     try:
-        return {'profiles': get_quality_profiles(arr, timeout=5), 'tags': sorted(get_tags(arr, timeout=5)), 'error': None}
+        return {'profiles': arr_client.cached(arr, 'profiles', ARR_OPTIONS_MAX_AGE, lambda: arr_client.get_quality_profiles(arr, timeout=5)),
+                'tags': sorted(arr_client.cached(arr, 'tags', ARR_OPTIONS_MAX_AGE, lambda: arr_client.get_tags(arr, timeout=5))),
+                'error': None}
     except Exception as e:
         return {'profiles': [], 'tags': [], 'error': str(e)}
 
 def _render_arr_page(arr, values, active_tab='connection'):
     import upgrade_search
-    from arr_client import check_status
-    status = check_status(arr, timeout=5) if arr.id else None
+    status = arr_client.recent_status(arr, ARR_STATUS_MAX_AGE, timeout=5) if arr.id else None
     return render_template('arr_instance.html',
                            arr=arr,
                            values=values,
@@ -565,6 +596,8 @@ def _save_arr_instance(arr):
     if is_new:
         db.session.add(arr)
     db.session.commit()
+    if not is_new:
+        arr_client.forget(arr.id)  # its URL or API key may have changed
     flash(f"{arr.arr_type.capitalize()} instance '{arr.name}' {'added' if is_new else 'saved'}.", 'success')
     return redirect(url_for('edit_arr_instance', arr_id=arr.id, _anchor=active_tab))
 
@@ -587,6 +620,7 @@ def delete_arr_instance(arr_id):
     arr = ArrInstance.query.get_or_404(arr_id)
     db.session.delete(arr)
     db.session.commit()
+    arr_client.forget(arr_id)
     flash(f"{arr.arr_type.capitalize()} instance '{arr.name}' deleted.", 'success')
     return redirect(url_for('instances', _anchor='arr'))
 
@@ -666,15 +700,8 @@ def metrics_endpoint():
         'orphaned_scan_enabled': bool(instance.orphaned_scan_enabled),
         'rules': [(rule.id, rule.name) for rule in instance.rules],
     } for instance in Instance.query.order_by(Instance.name).all()]
-    orphans = {instance_id: (count, size or 0) for instance_id, count, size in db.session.execute(
-        db.select(OrphanedFile.instance_id, db.func.count(OrphanedFile.id), db.func.sum(OrphanedFile.file_size))
-        .group_by(OrphanedFile.instance_id)
-    ).all()}
-    upgrades = {arr_id: count for arr_id, count in db.session.execute(
-        db.select(UpgradeCandidate.arr_instance_id, db.func.count(UpgradeCandidate.id))
-        .where(UpgradeCandidate.status == 'new')
-        .group_by(UpgradeCandidate.arr_instance_id)
-    ).all()}
+    orphans = _orphaned_totals()
+    upgrades = _upgrade_counts()
     arr_instances = [{
         'name': arr.name,
         'upgrade_enabled': bool(arr.upgrade_enabled),
@@ -767,7 +794,16 @@ def group_orphaned_files_by_directory(orphaned_files):
 
 @app.route('/orphaned-files')
 def orphaned_files():
-    return redirect(url_for('activity', tab='orphaned'))
+    instance_filter = request.args.get('instance_id', type=int)
+    query = OrphanedFile.query
+    if instance_filter:
+        query = query.filter_by(instance_id=instance_filter)
+    files = query.order_by(OrphanedFile.timestamp.desc()).all()
+    return render_template('orphaned_files.html',
+                           instances=Instance.query.order_by(Instance.name).all(),
+                           instance_filter=instance_filter,
+                           orphaned_files=files,
+                           grouped_files=group_orphaned_files_by_directory(files))
 
 @app.route('/api/orphaned-files/check-permissions')
 def check_orphaned_permissions():
@@ -908,7 +944,7 @@ def clear_orphaned_files():
     except Exception as e:
         db.session.rollback()
         flash(f'Error clearing orphaned files: {e}', 'danger')
-    return redirect(url_for('activity', tab='orphaned', instance_id=instance_id or None))
+    return redirect(url_for('orphaned_files', instance_id=instance_id or None))
 
 @app.route('/orphaned-files/delete/<int:file_id>', methods=['POST'])
 def delete_orphaned_file(file_id):
@@ -920,7 +956,7 @@ def delete_orphaned_file(file_id):
     except Exception as e:
         db.session.rollback()
         flash(f'Error removing file entry: {e}', 'danger')
-    return redirect(url_for('activity', tab='orphaned'))
+    return redirect(url_for('orphaned_files'))
 
 @app.route('/admin/remove-db', methods=['POST'])
 def remove_db():
@@ -1006,6 +1042,7 @@ def _save_instance(instance):
     if is_new:
         db.session.add(instance)
     db.session.commit()
+    INSTANCE_STATUS_CACHE.pop(instance.id, None)  # its connection details may have changed: check it again
     flash(f"Instance '{instance.name}' {'added' if is_new else 'saved'}.", 'success')
     return redirect(url_for('edit_instance', instance_id=instance.id, _anchor=active_tab))
 
@@ -1013,9 +1050,8 @@ def _save_instance(instance):
 def instances():
     instances = Instance.query.all()
     instance_statuses = {instance.id: get_instance_status(instance) for instance in instances}
-    from arr_client import check_status
     arr_instances = ArrInstance.query.order_by(ArrInstance.name).all()
-    arr_statuses = {arr.id: check_status(arr, timeout=5) for arr in arr_instances}
+    arr_statuses = {arr.id: arr_client.recent_status(arr, ARR_STATUS_MAX_AGE, timeout=5) for arr in arr_instances}
     return render_template('instances.html', configs=instances, instance_statuses=instance_statuses,
                            arr_instances=arr_instances, arr_statuses=arr_statuses)
 
@@ -1043,6 +1079,8 @@ def delete_instance(instance_id):
     if instance:
         db.session.delete(instance)
         db.session.commit()
+        forget_status_client(instance.id)
+        INSTANCE_STATUS_CACHE.pop(instance.id, None)
         flash(f"Instance '{instance.name}' deleted successfully!", 'success')
     else:
         flash('Instance not found.', 'danger')
@@ -1073,12 +1111,20 @@ def clear_cache():
     if os.path.exists(CACHE_FILE):
         os.remove(CACHE_FILE)
 
+# One scan at a time: it asks qBittorrent for the trackers of every torrent, so requests arriving meanwhile wait for its result.
+_rule_options_lock = threading.Lock()
+
 @app.route('/api/rule-options')
 def get_rule_options():
     cached_data = read_cache()
-    if cached_data and 'categories' in cached_data:
-        return jsonify(cached_data)
+    if not (cached_data and 'categories' in cached_data):
+        with _rule_options_lock:
+            cached_data = read_cache()
+            if not (cached_data and 'categories' in cached_data):
+                cached_data = _scan_rule_options()
+    return jsonify(cached_data)
 
+def _scan_rule_options():
     instances = Instance.query.all()
     all_trackers = set()
     all_tags = set()
@@ -1125,8 +1171,7 @@ def get_rule_options():
     }
     
     write_cache(fetched_data)
-
-    return jsonify(fetched_data)
+    return fetched_data
 
 @app.route('/api/refresh-rule-options', methods=['POST'])
 def refresh_rule_options():
@@ -1254,6 +1299,8 @@ def ensure_schema():
             for name, sql_type in columns:
                 if name not in existing:
                     conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {sql_type}'))
+        # Logs are listed newest first; without this index each listing sorts the whole table.
+        conn.execute(text('CREATE INDEX IF NOT EXISTS ix_action_log_timestamp ON action_log (timestamp)'))
         # Seed per-instance positions from the previous evaluation order: the old global rule.priority
         # (if that column exists), otherwise the order rules were assigned in.
         unpositioned = conn.execute(text('SELECT DISTINCT instance_id FROM instance_rules WHERE position IS NULL')).scalars().all()

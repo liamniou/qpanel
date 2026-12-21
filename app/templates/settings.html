@@ -20,7 +20,7 @@
     {% endmacro %}
 
     {% set groups = [('Application', [('general', 'General', 'bi-sliders2'), ('notifications', 'Notifications', 'bi-bell'), ('trackers', 'Tracker seed times', 'bi-hourglass-split')]),
-                     ('System', [('danger', 'Danger zone', 'bi-exclamation-triangle')])] %}
+                     ('System', [('logs', 'Logs', 'bi-journal-text'), ('danger', 'Danger zone', 'bi-exclamation-triangle')])] %}
     <div class="sectioned" data-sectioned="general">
         {{ section_nav(groups, 'Settings') }}
 
@@ -113,6 +113,64 @@
                 </div>
             </form>
 
+            <section data-section-panel="logs">
+                <div class="card">
+                    <div class="card-header with-actions">
+                        <div>
+                            <h3 class="card-title">Logs</h3>
+                            <p class="card-description">Changes qPanel made to your torrents: {{ '{:,}'.format(logs.total) }} entr{{ 'y' if logs.total == 1 else 'ies' }}{% if instance_filter %} for this instance{% endif %}. Times are UTC.</p>
+                        </div>
+                        <div class="d-flex gap-2 align-items-center">
+                            <form method="get" action="{{ url_for('settings', _anchor='logs') }}">
+                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.requestSubmit()" aria-label="Filter logs by instance">
+                                    <option value="">All instances</option>
+                                    {% for inst in instances %}<option value="{{ inst.id }}" {% if inst.id == instance_filter %}selected{% endif %}>{{ inst.name }}</option>{% endfor %}
+                                </select>
+                            </form>
+                            {% if logs.total %}
+                            <form method="post" action="{{ url_for('clear_logs') }}" onsubmit="return confirm('Clear all logs?');">
+                                <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i>Clear all</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div class="card-body px-0 pb-2">
+                        {% if logs.items %}
+                        <ul class="log-list">
+                            {% for log in logs.items %}
+                            <li class="log-item">
+                                <span class="log-time">{{ log.timestamp.strftime('%Y-%m-%d %H:%M:%S') }}</span>
+                                <div><strong>{{ log.instance.name }}</strong> · {{ log.action }}{% if log.details %}<div class="log-details">{{ log.details }}</div>{% endif %}</div>
+                            </li>
+                            {% endfor %}
+                        </ul>
+                        {% else %}
+                        <div class="empty-state"><i class="bi bi-inbox"></i>No log entries yet.</div>
+                        {% endif %}
+                    </div>
+                    {% if logs.pages > 1 %}
+                    <div class="card-footer d-flex justify-content-between align-items-center">
+                        <span class="text-muted">Page {{ logs.page }} of {{ logs.pages }}</span>
+                        <ul class="pagination pagination-sm">
+                            <li class="page-item {% if not logs.has_prev %}disabled{% endif %}">
+                                <a class="page-link" href="{{ url_for('settings', page=logs.prev_num, instance_id=instance_filter, _anchor='logs') if logs.has_prev else '#' }}">Previous</a>
+                            </li>
+                            {% for p in logs.iter_pages(left_edge=1, right_edge=1, left_current=1, right_current=2) %}
+                                {% if p %}
+                                <li class="page-item {% if p == logs.page %}active{% endif %}"><a class="page-link" href="{{ url_for('settings', page=p, instance_id=instance_filter, _anchor='logs') }}">{{ p }}</a></li>
+                                {% else %}
+                                <li class="page-item disabled"><span class="page-link">…</span></li>
+                                {% endif %}
+                            {% endfor %}
+                            <li class="page-item {% if not logs.has_next %}disabled{% endif %}">
+                                <a class="page-link" href="{{ url_for('settings', page=logs.next_num, instance_id=instance_filter, _anchor='logs') if logs.has_next else '#' }}">Next</a>
+                            </li>
+                        </ul>
+                    </div>
+                    {% endif %}
+                </div>
+            </section>
+
             <section data-section-panel="danger">
                 <div class="card border-destructive">
                     <div class="card-header">
@@ -150,7 +208,7 @@
         const settingsSections = document.querySelector('[data-sectioned]');
         settingsSections.addEventListener('section:change', function (e) {
             document.getElementById('settings-section').value = e.detail;
-            document.getElementById('settings-save-bar').style.display = e.detail === 'danger' ? 'none' : '';
+            document.getElementById('settings-save-bar').style.display = ['logs', 'danger'].includes(e.detail) ? 'none' : '';
         });
         // Re-dispatch for the initial section (the base script ran before this listener was attached).
         const initialSection = settingsSections.querySelector('[data-section-panel].active');
@@ -207,7 +265,16 @@
             }
 
             refreshBtn.addEventListener('click', () => loadTrackers(true));
-            loadTrackers(false);
+            // Only once their section is shown: unless cached, listing the trackers asks qBittorrent about every torrent.
+            let trackersLoaded = false;
+            function loadTrackersOnce(section) {
+                if (section !== 'trackers' || trackersLoaded) return;
+                trackersLoaded = true;
+                loadTrackers(false);
+            }
+            settingsSections.addEventListener('section:change', e => loadTrackersOnce(e.detail));
+            const shownSection = settingsSections.querySelector('[data-section-panel].active');
+            if (shownSection) loadTrackersOnce(shownSection.dataset.sectionPanel);
         })();
 
         function testNotification(type) {

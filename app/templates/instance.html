@@ -9,7 +9,7 @@
                         'Connect a qBittorrent client and choose which automations run on it.' if is_new else values.host) %}
         {% if not is_new %}
             {{ status_badge(status) }}
-            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('activity', tab='orphaned', instance_id=instance.id) }}"><i class="bi bi-file-earmark-x"></i>Orphaned files ({{ orphaned_count }})</a>
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('orphaned_files', instance_id=instance.id) }}"><i class="bi bi-file-earmark-x"></i>Orphaned files ({{ orphaned_count }})</a>
         {% endif %}
     {% endcall %}
 
@@ -133,10 +133,10 @@
                                 <h3 class="card-title">Orphaned files</h3>
                                 <p class="card-description">Finds files on disk that no torrent references. Requires download paths.</p>
                             </div>
-                            {% if not is_new %}<a class="btn btn-outline-secondary btn-sm" href="{{ url_for('activity', tab='orphaned', instance_id=instance.id) }}"><i class="bi bi-box-arrow-up-right"></i>View results ({{ orphaned_count }})</a>{% endif %}
+                            {% if not is_new %}<a class="btn btn-outline-secondary btn-sm" href="{{ url_for('orphaned_files', instance_id=instance.id) }}"><i class="bi bi-box-arrow-up-right"></i>View results ({{ orphaned_count }})</a>{% endif %}
                         </div>
                         <div class="card-body">
-                            {{ switch_row('orphaned_scan_enabled', 'Enable orphaned files scan', 'Results appear under Activity → Orphaned files.', values.orphaned_scan_enabled) }}
+                            {{ switch_row('orphaned_scan_enabled', 'Enable orphaned files scan', 'Results appear on the Orphaned files page.', values.orphaned_scan_enabled) }}
                             <div class="setting-sub" data-depends-on="orphaned_scan_enabled">
                                 <div>
                                     <label for="orphaned_min_age_days" class="form-label">Minimum age (days)</label>

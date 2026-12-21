@@ -3,6 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="dark">
+    {# Dark from the first paint, before the stylesheets apply: switching pages doesn't flash white. #}
+    <style>html { background: #0a0a0a; color-scheme: dark; }</style>
+    <script>
+        // The browser may skip the cross-fade of a page switch (e.g. on back/forward meanwhile); that's fine, but it
+        // would report the transition's rejected promise as an error. In <head>: pagereveal can precede the body scripts.
+        ['pageswap', 'pagereveal'].forEach(type => addEventListener(type, e => { if (e.viewTransition) e.viewTransition.ready.catch(() => {}); }));
+    </script>
     <title>{% block title %}qPanel{% endblock %}</title>
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css">
@@ -15,7 +23,7 @@
     ('instances', 'Instances', 'bi-hdd-stack', ['instances', 'new_instance', 'new_arr_instance']),
     ('rules', 'Seeding rules', 'bi-sliders', ['rules', 'edit_rule']),
     ('upgrades', 'Upgrades', 'bi-arrow-up-circle', ['upgrades']),
-    ('activity', 'Activity', 'bi-activity', ['activity']),
+    ('orphaned_files', 'Orphaned files', 'bi-file-earmark-x', ['orphaned_files']),
     ('settings', 'Settings', 'bi-gear', ['settings']),
 ] %}
 {% macro sidebar_contents() %}
@@ -83,21 +91,57 @@
             {% endif %}
         {% endwith %}
         {% block content %}{% endblock %}
+
+        {# Stands in for the content while the next page loads; pageProgress picks the variant that looks like it. #}
+        <div class="page-skeleton" id="page-skeleton" aria-hidden="true">
+            <div class="sk-page-header"><div class="sk sk-title"></div><div class="sk sk-line sk-w-40"></div></div>
+            <div data-variant="dashboard">
+                {% for _ in range(2) %}
+                <div class="sk sk-label"></div>
+                <div class="sk-grid">{% for _ in range(2) %}<div class="card sk-card"><div class="sk sk-subtitle sk-w-30"></div><div class="sk sk-line sk-w-60"></div><div class="sk sk-line sk-w-50"></div><div class="sk-stats"><div class="sk sk-stat"></div><div class="sk sk-stat"></div></div></div>{% endfor %}</div>
+                {% endfor %}
+                <div class="card sk-card">{% for _ in range(5) %}<div class="sk sk-row"></div>{% endfor %}</div>
+            </div>
+            <div data-variant="sectioned">
+                <div class="sk-nav">{% for _ in range(5) %}<div class="sk sk-nav-item"></div>{% endfor %}</div>
+                <div class="card sk-card sk-grow"><div class="sk sk-subtitle sk-w-30"></div><div class="sk sk-line sk-w-60"></div>{% for _ in range(4) %}<div class="sk sk-field"></div>{% endfor %}</div>
+            </div>
+            <div data-variant="list">
+                <div class="card sk-card">{% for _ in range(7) %}<div class="sk sk-row"></div>{% endfor %}</div>
+            </div>
+        </div>
     </main>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
     <script>
-        // Loading feedback: a bar at the top while the next page loads, and a spinner on the button that submitted
-        // the form. Both appear after a moment, so fast pages don't flash them. Pages call pageProgress.start()
-        // before reloading themselves.
+        // Loading feedback while the next page loads: a bar at the top, a spinner on the button that submitted the form
+        // and, when switching pages, a skeleton in place of the content (the sidebar marks the destination at once).
+        // They appear after a moment, so fast pages don't flash them. Pages call pageProgress.start() before reloading.
         const pageProgress = (function () {
+            const root = document.documentElement;
             const bar = document.getElementById('page-progress');
-            let showTimer, resetTimer, busyButton = null, submittingForm = null;
+            const skeleton = document.getElementById('page-skeleton');
+            let showTimer, resetTimer, busyButton = null, submittingForm = null, sidebarBefore = null;
 
-            function stop() {
+            // The skeleton variant that looks most like the page at path.
+            function skeletonFor(path) {
+                if (path === '/') return 'dashboard';
+                if (/^\/(instances|rules|orphaned-files)\/?$/.test(path) || path.startsWith('/rules/edit/')) return 'list';
+                return 'sectioned';
+            }
+
+            // Sidebar links to path, or to its closest parent (e.g. /rules for /rules/edit/4).
+            function sidebarLinks(path) {
+                const links = Array.from(document.querySelectorAll('.sidebar-link'));
+                const pathOf = link => new URL(link.href).pathname;
+                const best = links.map(pathOf).filter(p => p === path || (p !== '/' && path.startsWith(p + '/')))
+                    .sort((a, b) => b.length - a.length)[0];
+                return best ? links.filter(link => pathOf(link) === best) : [];
+            }
+
+            function clearBusy() {
                 clearTimeout(showTimer);
                 clearTimeout(resetTimer);
-                bar.classList.remove('active');
                 if (busyButton) {
                     busyButton.classList.remove('is-busy');
                     busyButton.removeAttribute('aria-busy');
@@ -106,19 +150,52 @@
                 busyButton = submittingForm = null;
             }
 
-            function start(button, form) {
-                stop();
-                busyButton = button || null;
-                submittingForm = form || null;
-                if (submittingForm) submittingForm.dataset.submitting = '';
+            function stop() {
+                clearBusy();
+                bar.classList.remove('active');
+                root.classList.remove('page-switching');
+                if (sidebarBefore) {
+                    document.querySelectorAll('.sidebar-link.active').forEach(link => link.classList.remove('active'));
+                    sidebarBefore.forEach(link => link.classList.add('active'));
+                    sidebarBefore = null;
+                }
+            }
+
+            // options.button and options.form: what was submitted; options.url: the page being switched to.
+            function start(options) {
+                const { button = null, form = null, url = null } = options || {};
+                clearBusy();
+                busyButton = button;
+                submittingForm = form;
+                if (form) form.dataset.submitting = '';
+                const variant = url && skeletonFor(url.pathname);
+                if (url) {
+                    const links = sidebarLinks(url.pathname);
+                    if (links.length) {
+                        if (!sidebarBefore) sidebarBefore = Array.from(document.querySelectorAll('.sidebar-link.active'));
+                        document.querySelectorAll('.sidebar-link.active').forEach(link => link.classList.remove('active'));
+                        links.forEach(link => link.classList.add('active'));
+                    }
+                    const menu = document.querySelector('.offcanvas.show');
+                    if (menu && window.bootstrap) bootstrap.Offcanvas.getOrCreateInstance(menu).hide();
+                    // Already showing a skeleton (another page was being loaded): switch it at once.
+                    if (root.classList.contains('page-switching')) skeleton.dataset.show = variant;
+                }
                 showTimer = setTimeout(function () {
                     bar.classList.add('active');
                     if (busyButton) {
                         busyButton.classList.add('is-busy');
                         busyButton.setAttribute('aria-busy', 'true');
                     }
+                    if (variant && !root.classList.contains('page-switching')) {
+                        skeleton.dataset.show = variant;
+                        // On phones it starts below the header.
+                        const header = document.querySelector('.mobile-header');
+                        skeleton.style.top = header && header.offsetHeight ? header.getBoundingClientRect().bottom + 'px' : '';
+                        root.classList.add('page-switching');
+                    }
                 }, 150);
-                // If loading is stopped in the browser (Esc), the page stays: don't leave its form blocked.
+                // If loading is stopped in the browser (Esc), the page stays: don't leave it blocked or hidden.
                 resetTimer = setTimeout(stop, 30000);
             }
 
@@ -131,10 +208,11 @@
                 const samePage = url.href.split('#')[0] === location.href.split('#')[0];
                 if (url.origin !== location.origin || (samePage && url.href.includes('#'))) return;
                 // Checked once all handlers ran: one may have prevented the navigation.
-                setTimeout(function () { if (!e.defaultPrevented) start(); });
+                setTimeout(function () { if (!e.defaultPrevented) start({ url: url }); });
             });
 
-            // Form submits (after any onsubmit confirm). A POST form ignores further submits while it's on its way.
+            // Form submits (after any onsubmit confirm). A POST form ignores further submits while it's on its way;
+            // a GET form (a filter) switches pages.
             document.addEventListener('submit', function (e) {
                 const form = e.target;
                 if (form.method === 'dialog' || (form.target && form.target !== '_self')) return;
@@ -144,7 +222,8 @@
                     return;
                 }
                 const button = e.submitter && e.submitter.classList.contains('btn') ? e.submitter : null;
-                setTimeout(function () { if (!e.defaultPrevented) start(button, post ? form : null); });
+                const options = post ? { button: button, form: form } : { button: button, url: new URL(form.action) };
+                setTimeout(function () { if (!e.defaultPrevented) start(options); });
             });
 
             // Back/forward may restore this page as it was left, loading state included.

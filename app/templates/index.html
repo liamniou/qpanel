@@ -3,49 +3,22 @@
 
 {% block title %}Dashboard - qPanel{% endblock %}
 
+{% macro instance_stat(label, href, title=none) %}
+<a class="instance-stat" href="{{ href }}"{% if title %} title="{{ title }}"{% endif %}><span class="instance-stat-label">{{ label }}</span>{{ caller() }}</a>
+{% endmacro %}
+
 {% block content %}
-    {% call page_header('Dashboard', 'Overview of your qBittorrent instances and recent automation activity.') %}
+    {% call page_header('Dashboard', 'Your qBittorrent and Sonarr/Radarr instances, and what qPanel did recently.') %}
         <a href="{{ url_for('new_instance') }}" class="btn btn-outline-secondary"><i class="bi bi-plus-lg"></i>Add instance</a>
     {% endcall %}
 
-    {% set online = instance_statuses.values()|selectattr('status', 'equalto', 'Online')|list|length %}
-    <div class="row g-3 mb-4">
-        <div class="col-6 col-lg-3">
-            <div class="card stat-card h-100"><div class="card-body">
-                <div class="stat-label">Instances <i class="bi bi-hdd-stack"></i></div>
-                <div class="stat-value">{{ online }}<span class="text-muted fs-6 fw-normal"> / {{ instances|length }}</span></div>
-                <div class="stat-hint">online</div>
-            </div></div>
-        </div>
-        <div class="col-6 col-lg-3">
-            <div class="card stat-card h-100"><div class="card-body">
-                <div class="stat-label">Upgrades available <i class="bi bi-arrow-up-circle"></i></div>
-                <div class="stat-value">{{ upgrade_count }}</div>
-                <div class="stat-hint"><a href="{{ url_for('upgrades') }}">View upgrades</a></div>
-            </div></div>
-        </div>
-        <div class="col-6 col-lg-3">
-            <div class="card stat-card h-100"><div class="card-body">
-                <div class="stat-label">Orphaned files <i class="bi bi-file-earmark-x"></i></div>
-                {% set orphaned_level = 'stat-danger' if orphaned_count > 50 else ('stat-orange' if orphaned_count > 0 else '') %}
-                <div class="stat-value {{ orphaned_level }}">{{ orphaned_count }}</div>
-                <div class="stat-hint"><a href="{{ url_for('activity', _anchor='orphaned') }}">View results</a></div>
-            </div></div>
-        </div>
-        <div class="col-6 col-lg-3">
-            <div class="card stat-card h-100"><div class="card-body">
-                <div class="stat-label">Last action <i class="bi bi-clock-history"></i></div>
-                <div class="stat-value fs-6 mt-2">{{ logs[0].timestamp.strftime('%Y-%m-%d %H:%M') if logs else '—' }}</div>
-                <div class="stat-hint">UTC</div>
-            </div></div>
-        </div>
-    </div>
-
     {% set automation_labels = [('tag_nohardlinks', 'noHL'), ('pause_cross_seeded_torrents', 'Cross-seed pause'),
                                 ('tag_unregistered_torrents', 'Unregistered'), ('orphaned_scan_enabled', 'Orphan scan')] %}
+    <h2 class="group-label">qBittorrent</h2>
     {% if instances %}
     <div class="row g-3 mb-4">
         {% for instance in instances %}
+        {% set orphaned = orphaned_counts.get(instance.id, 0) %}
         <div class="col-md-6 col-xl-4">
             <div class="card instance-card h-100">
                 <div class="card-header with-actions">
@@ -63,8 +36,15 @@
                             <span class="text-muted">No automations enabled</span>
                         {% endfor %}
                     </div>
-                    <div class="d-flex justify-content-between align-items-center mt-auto">
-                        <span class="text-muted">{{ instance.rules|length }} rule{{ '' if instance.rules|length == 1 else 's' }}</span>
+                    <div class="instance-stats">
+                        {% if instance.orphaned_scan_enabled or orphaned %}
+                            {% call instance_stat('Orphaned files', url_for('orphaned_files', instance_id=instance.id)) %}<span class="instance-stat-value{{ ' stat-danger' if orphaned > 50 else (' stat-orange' if orphaned else '') }}">{{ orphaned }}</span>{% endcall %}
+                        {% else %}
+                            {% call instance_stat('Orphaned files', url_for('edit_instance', instance_id=instance.id, _anchor='orphaned'), 'Turn on the orphaned files scan') %}<span class="instance-stat-value instance-stat-off">Scan off</span>{% endcall %}
+                        {% endif %}
+                        {% call instance_stat('Seeding rules', url_for('edit_instance', instance_id=instance.id, _anchor='rules')) %}<span class="instance-stat-value">{{ instance.rules|length }}</span>{% endcall %}
+                    </div>
+                    <div class="d-flex justify-content-end mt-auto">
                         <a href="{{ url_for('edit_instance', instance_id=instance.id) }}" class="btn btn-outline-secondary btn-sm">Manage<i class="bi bi-arrow-right"></i></a>
                     </div>
                 </div>
@@ -76,13 +56,55 @@
     <div class="card mb-4"><div class="empty-state"><i class="bi bi-hdd-stack"></i>No instances configured. <a href="{{ url_for('new_instance') }}">Add one</a>.</div></div>
     {% endif %}
 
+    {% if arr_instances %}
+    <h2 class="group-label">Sonarr / Radarr</h2>
+    <div class="row g-3 mb-4">
+        {% for arr in arr_instances %}
+        {% set upgrade = arr.upgrade_settings() %}
+        {% set last = arr.upgrade_last %}
+        {% set found = upgrade_counts.get(arr.id, 0) %}
+        <div class="col-md-6 col-xl-4">
+            <div class="card instance-card h-100">
+                <div class="card-header with-actions">
+                    <div class="min-w-0">
+                        <h3 class="card-title">{{ arr.name }}</h3>
+                        <div class="host mt-1">{{ arr.url }}</div>
+                    </div>
+                    <div class="text-nowrap">{{ status_badge(arr_statuses[arr.id]) }}</div>
+                </div>
+                <div class="card-body">
+                    <div class="chip-row">
+                        {% if upgrade.enabled %}<span class="badge badge-outline">Upgrade checks: {{ upgrade.count }} every {{ upgrade.interval_hours }}h</span>{% endif %}
+                        {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge badge-outline">CF reject cleanup</span>{% endif %}
+                        {% if not upgrade.enabled and not arr.remove_category_on_cf_not_upgrade %}<span class="text-muted">No automations enabled</span>{% endif %}
+                    </div>
+                    <div class="instance-stats">
+                        {% if upgrade.enabled or found %}
+                            {% call instance_stat('Upgrades available', url_for('upgrades', arr_id=arr.id)) %}<span class="instance-stat-value">{{ found }}</span>{% endcall %}
+                        {% else %}
+                            {% call instance_stat('Upgrades available', url_for('edit_arr_instance', arr_id=arr.id, _anchor='upgrades'), 'Turn on upgrade checks') %}<span class="instance-stat-value instance-stat-off">Checks off</span>{% endcall %}
+                        {% endif %}
+                        {% if last and last.round_size %}
+                            {% call instance_stat('Checked this round', url_for('edit_arr_instance', arr_id=arr.id, _anchor='upgrades')) %}<span class="instance-stat-value">{{ '{:,}'.format(last.round_checked) }}<span class="instance-stat-total"> / {{ '{:,}'.format(last.round_size) }}</span></span>{% endcall %}
+                        {% endif %}
+                    </div>
+                    <div class="d-flex justify-content-end mt-auto">
+                        <a href="{{ url_for('edit_arr_instance', arr_id=arr.id) }}" class="btn btn-outline-secondary btn-sm">Manage<i class="bi bi-arrow-right"></i></a>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
     <div class="card">
         <div class="card-header with-actions">
             <div>
                 <h3 class="card-title">Recent activity</h3>
                 <p class="card-description">Latest actions taken by qPanel.</p>
             </div>
-            <a href="{{ url_for('activity') }}" class="btn btn-outline-secondary btn-sm">View all<i class="bi bi-arrow-right"></i></a>
+            <a href="{{ url_for('settings', _anchor='logs') }}" class="btn btn-outline-secondary btn-sm">View all<i class="bi bi-arrow-right"></i></a>
         </div>
         <div class="card-body px-0 pb-2">
             {% if logs %}
