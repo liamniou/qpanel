@@ -19,7 +19,7 @@
     <div class="row g-3 mb-4">
         {% for instance in instances %}
         {% set orphaned = orphaned_counts.get(instance.id, 0) %}
-        <div class="col-md-6 col-xl-4">
+        <div class="col-md-6">
             <div class="card instance-card h-100">
                 <div class="card-header with-actions">
                     <div class="min-w-0">
@@ -63,7 +63,7 @@
         {% set upgrade = arr.upgrade_settings() %}
         {% set last = arr.upgrade_last %}
         {% set found = upgrade_counts.get(arr.id, 0) %}
-        <div class="col-md-6 col-xl-4">
+        <div class="col-md-6">
             <div class="card instance-card h-100">
                 <div class="card-header with-actions">
                     <div class="min-w-0">

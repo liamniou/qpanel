@@ -533,6 +533,5 @@ html.page-switching .page-skeleton { display: block; }
 .sk-grid { display: grid; gap: 1rem; margin-bottom: 1.5rem; grid-template-columns: 1fr; }
 .sk-w-30 { width: 30%; } .sk-w-40 { width: 40%; } .sk-w-50 { width: 50%; } .sk-w-60 { width: 60%; } .sk-w-70 { width: 70%; }
 @media (min-width: 768px) { .sk-nav { display: block; } .sk-grid { grid-template-columns: repeat(2, 1fr); } }
-@media (min-width: 1200px) { .sk-grid { grid-template-columns: repeat(3, 1fr); } }
 
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
