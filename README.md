@@ -60,7 +60,7 @@ All configuration is done through the web interface:
 
 ## Metrics
 
-qPanel serves Prometheus metrics on `/metrics` (e.g. `http://localhost:5000/metrics`). Per-instance metrics have a `qbit_instance` label with the instance's name in qPanel.
+qPanel serves Prometheus metrics on `/metrics` (e.g. `http://localhost:5000/metrics`). Per-instance metrics have a `qbit_instance` (qBittorrent) or `arr_instance` (Sonarr/Radarr) label with the instance's name in qPanel.
 
 | Metric | Description |
 |---|---|
@@ -70,6 +70,7 @@ qPanel serves Prometheus metrics on `/metrics` (e.g. `http://localhost:5000/metr
 | `qpanel_tagged_torrents`, `qpanel_tagged_torrents_size_bytes` | Torrents tagged `noHL` or `unregistered` (`tag` label) and their total size |
 | `qpanel_rule_matched_torrents` | Torrents each assigned rule (`rule` label) matched in the last scheduler cycle |
 | `qpanel_actions_total` | Changes qPanel made, by `action`: `rule_applied`, `nohl_tagged`, `nohl_untagged`, `unregistered_tagged`, `unregistered_untagged`, `cross_seed_paused`, `category_removed` |
+| `qpanel_upgrades_available` | Better releases found by the upgrade checks and waiting under *Upgrades → Found*, i.e. the dashboard's *Upgrades available* (instances with upgrade checks on or found releases) |
 | `qpanel_scheduler_last_run_timestamp_seconds`, `qpanel_scheduler_last_run_duration_seconds`, `qpanel_scheduler_phase_duration_seconds` | When the last scheduler cycle finished, and how long it and each of its phases (`phase` label) took |
 
 Torrent and tag counts are taken at the start of each scheduler cycle.

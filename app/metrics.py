@@ -1,8 +1,8 @@
 """Prometheus metrics for /metrics.
 
 The scheduler records its latest figures here; the /metrics view passes in the current instances, rule
-assignments and orphaned file totals from the database, so deleted or renamed instances and rules don't
-leave stale series behind.
+assignments, orphaned file totals and found upgrades from the database, so deleted or renamed instances and
+rules don't leave stale series behind.
 """
 import threading
 import time
@@ -84,7 +84,7 @@ class _Families:
         return self._families
 
 
-def _state_families(instances, orphans, statuses):
+def _state_families(instances, orphans, statuses, arr_instances):
     up = GaugeMetricFamily('qpanel_instance_up', 'Whether qPanel reached the qBittorrent instance on its last check.', labels=['qbit_instance'])
     orphan_count = GaugeMetricFamily('qpanel_orphaned_files', 'Files in the download directory that no torrent uses, from the last orphaned files scan.', labels=['qbit_instance'])
     orphan_size = GaugeMetricFamily('qpanel_orphaned_files_size_bytes', 'Total size of the orphaned files.', labels=['qbit_instance'])
@@ -92,6 +92,7 @@ def _state_families(instances, orphans, statuses):
     tagged = GaugeMetricFamily('qpanel_tagged_torrents', 'Torrents with the tag at the start of the last scheduler cycle.', labels=['qbit_instance', 'tag'])
     tagged_size = GaugeMetricFamily('qpanel_tagged_torrents_size_bytes', 'Total size of the torrents with the tag.', labels=['qbit_instance', 'tag'])
     matched = GaugeMetricFamily('qpanel_rule_matched_torrents', 'Torrents the rule matched in the last scheduler cycle (rules after a matching stop rule are not evaluated).', labels=['qbit_instance', 'rule'])
+    upgrades = GaugeMetricFamily('qpanel_upgrades_available', 'Better releases found by the upgrade checks that are neither grabbed nor dismissed.', labels=['arr_instance'])
     last_run = GaugeMetricFamily('qpanel_scheduler_last_run_timestamp_seconds', 'When the last complete scheduler cycle finished (Unix time).')
     duration = GaugeMetricFamily('qpanel_scheduler_last_run_duration_seconds', 'How long the last complete scheduler cycle took.')
     phases = GaugeMetricFamily('qpanel_scheduler_phase_duration_seconds', 'How long each phase of the last complete scheduler cycle took.', labels=['phase'])
@@ -121,21 +122,26 @@ def _state_families(instances, orphans, statuses):
             if rule_id in matches:
                 matched.add_metric([name, rule_name], matches[rule_id])
 
+    for arr in arr_instances:
+        if arr['upgrade_enabled'] or arr['upgrades_available']:
+            upgrades.add_metric([arr['name']], arr['upgrades_available'])
+
     if cycle:
         last_run.add_metric([], cycle['finished'])
         duration.add_metric([], cycle['duration'])
         for phase, seconds in cycle['phases'].items():
             phases.add_metric([phase], seconds)
 
-    return [up, orphan_count, orphan_size, torrents, tagged, tagged_size, matched, last_run, duration, phases]
+    return [up, orphan_count, orphan_size, torrents, tagged, tagged_size, matched, upgrades, last_run, duration, phases]
 
 
-def render(instances, orphans, statuses):
+def render(instances, orphans, statuses, arr_instances):
     """
     Exposition text for /metrics.
 
     instances: [{'id', 'name', 'orphaned_scan_enabled', 'rules': [(rule id, rule name), ...]}]
     orphans: {instance id: (file count, total bytes)}
     statuses: {instance id: {'status': 'Online' | 'Offline', ...}}
+    arr_instances: [{'name', 'upgrade_enabled', 'upgrades_available'}] (Sonarr/Radarr)
     """
-    return generate_latest(REGISTRY) + generate_latest(_Families(_state_families(instances, orphans, statuses)))
+    return generate_latest(REGISTRY) + generate_latest(_Families(_state_families(instances, orphans, statuses, arr_instances)))

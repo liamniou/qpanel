@@ -670,7 +670,17 @@ def metrics_endpoint():
         db.select(OrphanedFile.instance_id, db.func.count(OrphanedFile.id), db.func.sum(OrphanedFile.file_size))
         .group_by(OrphanedFile.instance_id)
     ).all()}
-    return Response(metrics.render(instances, orphans, INSTANCE_STATUS_CACHE), content_type=metrics.CONTENT_TYPE)
+    upgrades = {arr_id: count for arr_id, count in db.session.execute(
+        db.select(UpgradeCandidate.arr_instance_id, db.func.count(UpgradeCandidate.id))
+        .where(UpgradeCandidate.status == 'new')
+        .group_by(UpgradeCandidate.arr_instance_id)
+    ).all()}
+    arr_instances = [{
+        'name': arr.name,
+        'upgrade_enabled': bool(arr.upgrade_enabled),
+        'upgrades_available': upgrades.get(arr.id, 0),
+    } for arr in ArrInstance.query.order_by(ArrInstance.name).all()]
+    return Response(metrics.render(instances, orphans, INSTANCE_STATUS_CACHE, arr_instances), content_type=metrics.CONTENT_TYPE)
 
 def group_orphaned_files_by_directory(orphaned_files):
     """
