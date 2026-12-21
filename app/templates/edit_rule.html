@@ -84,12 +84,10 @@
                               "When this rule matches a torrent, rules below it are skipped for that torrent. Leave all limits empty for a pure 'stop' rule, which also excludes matching torrents from noHL tagging.",
                               rule.stop_processing) }}
             </div>
-            <div class="card-footer text-end">
+            <div class="card-footer d-flex justify-content-end gap-2">
+                <a href="{{ url_for('rules') }}" class="btn btn-outline-secondary">Cancel</a>
                 <button type="submit" class="btn btn-primary"><i class="bi bi-check2"></i>Save rule</button>
             </div>
-        </div>
-        <div class="mt-3">
-            <a href="{{ url_for('rules') }}" class="btn btn-outline-secondary">Cancel</a>
         </div>
     </form>
 

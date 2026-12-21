@@ -944,7 +944,11 @@ def clear_orphaned_files():
     except Exception as e:
         db.session.rollback()
         flash(f'Error clearing orphaned files: {e}', 'danger')
-    return redirect(url_for('orphaned_files', instance_id=instance_id or None))
+    # Back to the list as it was shown (filtered or not), if that's where the request came from.
+    next_url = request.form.get('next', '')
+    if not next_url.startswith(url_for('orphaned_files')):
+        next_url = url_for('orphaned_files', instance_id=instance_id or None)
+    return redirect(next_url)
 
 @app.route('/orphaned-files/delete/<int:file_id>', methods=['POST'])
 def delete_orphaned_file(file_id):

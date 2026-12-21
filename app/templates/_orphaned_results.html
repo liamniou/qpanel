@@ -9,9 +9,16 @@
     {% if orphaned_files %}
     {% for instance_id, data in grouped_files.items() %}
     <div class="card mb-4">
-        <div class="card-header d-flex justify-content-between align-items-center">
-            <h3 class="card-title">{{ data.instance.name }}</h3>
-            <span class="text-muted small">{{ data.groups|length }} groups, {{ data.ungrouped|length }} ungrouped files</span>
+        <div class="card-header with-actions">
+            <div>
+                <h3 class="card-title">{{ data.instance.name }}</h3>
+                <p class="card-description">{{ data.groups|length }} groups, {{ data.ungrouped|length }} ungrouped files</p>
+            </div>
+            <form method="post" action="{{ url_for('clear_orphaned_files') }}" onsubmit='return confirm({{ ("Clear the orphaned file entries of " ~ data.instance.name ~ "?")|tojson }});'>
+                <input type="hidden" name="instance_id" value="{{ instance_id }}">
+                <input type="hidden" name="next" value="{{ request.full_path }}">
+                <button type="submit" class="btn btn-outline-danger btn-sm" title="Remove this instance's entries from the list (files stay on disk)"><i class="bi bi-trash"></i>Clear list</button>
+            </form>
         </div>
         <div class="card-body p-0 pt-3">
             <!-- Grouped Files -->

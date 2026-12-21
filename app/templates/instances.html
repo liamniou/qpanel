@@ -4,17 +4,18 @@
 {% block title %}Instances - qPanel{% endblock %}
 
 {% block content %}
-    {% call page_header('Instances', 'qBittorrent clients managed by qPanel, and the Sonarr/Radarr instances it talks to.') %}
-        <a href="{{ url_for('new_instance') }}" class="btn btn-primary"><i class="bi bi-plus-lg"></i>Add instance</a>
-    {% endcall %}
+    {{ page_header('Instances', 'qBittorrent clients managed by qPanel, and the Sonarr/Radarr instances it talks to.') }}
 
     {% set automation_labels = [('tag_nohardlinks', 'noHL'), ('pause_cross_seeded_torrents', 'Cross-seed pause'),
                                 ('tag_unregistered_torrents', 'Unregistered'), ('orphaned_scan_enabled', 'Orphan scan')] %}
 
     <div class="card mb-4">
-        <div class="card-header">
-            <h3 class="card-title">qBittorrent</h3>
-            <p class="card-description">Open an instance to edit its connection, automations and rules.</p>
+        <div class="card-header with-actions">
+            <div>
+                <h3 class="card-title">qBittorrent</h3>
+                <p class="card-description">Open an instance to edit its connection, automations and rules.</p>
+            </div>
+            <a href="{{ url_for('new_instance') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-lg"></i>Add qBittorrent</a>
         </div>
         <div class="card-body px-0 pb-2">
         {% if configs %}

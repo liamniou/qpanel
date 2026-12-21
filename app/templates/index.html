@@ -8,13 +8,14 @@
 {% endmacro %}
 
 {% block content %}
-    {% call page_header('Dashboard', 'Your qBittorrent and Sonarr/Radarr instances, and what qPanel did recently.') %}
-        <a href="{{ url_for('new_instance') }}" class="btn btn-outline-secondary"><i class="bi bi-plus-lg"></i>Add instance</a>
-    {% endcall %}
+    {{ page_header('Dashboard', 'Your qBittorrent and Sonarr/Radarr instances, and what qPanel did recently.') }}
 
     {% set automation_labels = [('tag_nohardlinks', 'noHL'), ('pause_cross_seeded_torrents', 'Cross-seed pause'),
                                 ('tag_unregistered_torrents', 'Unregistered'), ('orphaned_scan_enabled', 'Orphan scan')] %}
-    <h2 class="group-label">qBittorrent</h2>
+    <div class="group-header">
+        <h2 class="group-label">qBittorrent</h2>
+        <a href="{{ url_for('new_instance') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-lg"></i>Add qBittorrent</a>
+    </div>
     {% if instances %}
     <div class="row g-3 mb-4">
         {% for instance in instances %}
@@ -53,11 +54,14 @@
         {% endfor %}
     </div>
     {% else %}
-    <div class="card mb-4"><div class="empty-state"><i class="bi bi-hdd-stack"></i>No instances configured. <a href="{{ url_for('new_instance') }}">Add one</a>.</div></div>
+    <div class="card mb-4"><div class="empty-state"><i class="bi bi-hdd-stack"></i>No qBittorrent instances yet. <a href="{{ url_for('new_instance') }}">Add one</a>.</div></div>
     {% endif %}
 
+    <div class="group-header">
+        <h2 class="group-label">Sonarr / Radarr</h2>
+        <a href="{{ url_for('new_arr_instance') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-lg"></i>Add Sonarr / Radarr</a>
+    </div>
     {% if arr_instances %}
-    <h2 class="group-label">Sonarr / Radarr</h2>
     <div class="row g-3 mb-4">
         {% for arr in arr_instances %}
         {% set upgrade = arr.upgrade_settings() %}
@@ -96,6 +100,8 @@
         </div>
         {% endfor %}
     </div>
+    {% else %}
+    <div class="card mb-4"><div class="empty-state"><i class="bi bi-film"></i>No Sonarr/Radarr instances yet. <a href="{{ url_for('new_arr_instance') }}">Add one</a> to check its library for upgrades.</div></div>
     {% endif %}
 
     <div class="card">
