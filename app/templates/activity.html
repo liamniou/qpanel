@@ -95,7 +95,7 @@
                     </div>
                     <div class="card-body pt-3">
                         <div class="chip-row">
-                        {% for inst in instances %}
+                        {% for inst in instances if not instance_filter or inst.id == instance_filter %}
                             <a class="badge {{ 'bg-success' if inst.orphaned_scan_enabled else 'badge-outline' }} text-decoration-none" href="{{ url_for('edit_instance', instance_id=inst.id, _anchor='orphaned') }}">
                                 {{ inst.name }}: scan {{ 'on' if inst.orphaned_scan_enabled else 'off' }}
                             </a>

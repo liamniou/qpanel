@@ -108,8 +108,9 @@
                         {% if candidates.new|length > 10 %}<input type="search" class="form-control form-control-sm upgrade-filter" placeholder="Filter" aria-label="Filter found upgrades" data-filter-for="found-table">{% endif %}
                     </div>
                     <div class="card-body px-0 pb-2">
+                        {% set shown_arrs = arr_instances|selectattr('id', 'equalto', arr_filter)|list if arr_filter else arr_instances %}
                         <div class="chip-row px-4 pb-3">
-                        {% for arr in arr_instances %}
+                        {% for arr in shown_arrs %}
                             {% set s = arr.upgrade_settings() %}
                             {% set last = arr.upgrade_last %}
                             <a class="badge {{ 'bg-warning' if arr.id in running else ('bg-success' if s.enabled else 'badge-outline') }} text-decoration-none" href="{{ url_for('edit_arr_instance', arr_id=arr.id, _anchor='upgrades') }}" title="Upgrade check settings of {{ arr.name }}">
@@ -121,7 +122,7 @@
                             {{ candidate_table(candidates.new, 'new', 'found-table') }}
                         {% else %}
                             <div class="empty-state"><i class="bi bi-stars"></i>
-                                {% if arr_instances|selectattr('upgrade_enabled')|list %}No upgrades found yet. Checks run every few hours, or use <em>Check now</em> on a Sonarr/Radarr instance's page.
+                                {% if shown_arrs|selectattr('upgrade_enabled')|list %}No upgrades found yet. Checks run every few hours, or use <em>Check now</em> on a Sonarr/Radarr instance's page.
                                 {% else %}No upgrades found yet. Turn on <em>Upgrade checks</em> on a Sonarr/Radarr instance's page.{% endif %}
                             </div>
                         {% endif %}
