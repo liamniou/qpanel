@@ -256,6 +256,7 @@ def index():
                            instances=instances,
                            instance_statuses=instance_statuses,
                            orphaned_count=OrphanedFile.query.count(),
+                           upgrade_count=UpgradeCandidate.query.filter_by(status='new').count(),
                            logs=logs)
 
 @app.route('/instances/<int:instance_id>/assign-rule', methods=['POST'])
@@ -341,7 +342,10 @@ def activity():
     logs = logs_query.order_by(ActionLog.timestamp.desc()).paginate(
         page=request.args.get('page', 1, type=int), per_page=LOGS_PER_PAGE, error_out=False)
 
-    orphaned = OrphanedFile.query.order_by(OrphanedFile.timestamp.desc()).all()
+    orphaned_query = OrphanedFile.query
+    if instance_filter:
+        orphaned_query = orphaned_query.filter_by(instance_id=instance_filter)
+    orphaned = orphaned_query.order_by(OrphanedFile.timestamp.desc()).all()
     return render_template('activity.html',
                            tab=tab,
                            instances=instances,
@@ -610,8 +614,12 @@ UPGRADE_LIST_STATUSES = ('new', 'dismissed', 'grabbed')
 @app.route('/upgrades')
 def upgrades():
     import upgrade_search
+    arr_filter = request.args.get('arr_id', type=int)
+    query = UpgradeCandidate.query
+    if arr_filter:
+        query = query.filter_by(arr_instance_id=arr_filter)
     candidates = {status: [] for status in UPGRADE_LIST_STATUSES}
-    for row in UpgradeCandidate.query.order_by(UpgradeCandidate.found_at.desc()).all():
+    for row in query.order_by(UpgradeCandidate.found_at.desc()).all():
         candidates.setdefault(row.status, []).append(row)
     for status in ('dismissed', 'grabbed'):
         candidates[status].sort(key=lambda row: row.status_at or row.found_at, reverse=True)
@@ -619,6 +627,7 @@ def upgrades():
     replaced_size = sum(row.current_size or 0 for row in candidates['new'] if row.current_files)
     return render_template('upgrades.html',
                            arr_instances=ArrInstance.query.order_by(ArrInstance.name).all(),
+                           arr_filter=arr_filter,
                            candidates=candidates,
                            found_size=found_size,
                            found_size_change=found_size - replaced_size,
@@ -889,7 +898,7 @@ def clear_orphaned_files():
     except Exception as e:
         db.session.rollback()
         flash(f'Error clearing orphaned files: {e}', 'danger')
-    return redirect(url_for('activity', tab='orphaned'))
+    return redirect(url_for('activity', tab='orphaned', instance_id=instance_id or None))
 
 @app.route('/orphaned-files/delete/<int:file_id>', methods=['POST'])
 def delete_orphaned_file(file_id):
@@ -967,7 +976,8 @@ def _render_instance_page(instance, values, active_tab='connection'):
                            status=status,
                            active_tab=active_tab,
                            rules=Rule.query.order_by(Rule.name).all(),
-                           arr_instances=ArrInstance.query.order_by(ArrInstance.name).all())
+                           arr_instances=ArrInstance.query.order_by(ArrInstance.name).all(),
+                           orphaned_count=OrphanedFile.query.filter_by(instance_id=instance.id).count() if instance.id else 0)
 
 def _save_instance(instance):
     values = _instance_form_values()

@@ -7,7 +7,10 @@
 {% block content %}
     {% call page_header('Add qBittorrent instance' if is_new else values.name,
                         'Connect a qBittorrent client and choose which automations run on it.' if is_new else values.host) %}
-        {% if not is_new %}{{ status_badge(status) }}{% endif %}
+        {% if not is_new %}
+            {{ status_badge(status) }}
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('activity', tab='orphaned', instance_id=instance.id) }}"><i class="bi bi-file-earmark-x"></i>Orphaned files ({{ orphaned_count }})</a>
+        {% endif %}
     {% endcall %}
 
     {% set groups = [
@@ -130,7 +133,7 @@
                                 <h3 class="card-title">Orphaned files</h3>
                                 <p class="card-description">Finds files on disk that no torrent references. Requires download paths.</p>
                             </div>
-                            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('activity', _anchor='orphaned') }}"><i class="bi bi-box-arrow-up-right"></i>View results</a>
+                            {% if not is_new %}<a class="btn btn-outline-secondary btn-sm" href="{{ url_for('activity', tab='orphaned', instance_id=instance.id) }}"><i class="bi bi-box-arrow-up-right"></i>View results ({{ orphaned_count }})</a>{% endif %}
                         </div>
                         <div class="card-body">
                             {{ switch_row('orphaned_scan_enabled', 'Enable orphaned files scan', 'Results appear under Activity → Orphaned files.', values.orphaned_scan_enabled) }}

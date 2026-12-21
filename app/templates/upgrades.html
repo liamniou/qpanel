@@ -72,7 +72,17 @@
 {% endmacro %}
 
 {% block content %}
-    {{ page_header('Upgrades', 'Better releases for your Sonarr/Radarr libraries, found Upgradinatorr-style: every few hours a few items are searched. Nothing is downloaded until you grab it.') }}
+    {% call page_header('Upgrades', 'Better releases for your Sonarr/Radarr libraries, found Upgradinatorr-style: every few hours a few items are searched. Nothing is downloaded until you grab it.') %}
+        {% if arr_instances|length > 1 or arr_filter %}
+        <form method="get" action="{{ url_for('upgrades') }}">
+            <select class="form-select form-select-sm" name="arr_id" aria-label="Filter by Sonarr/Radarr instance"
+                    onchange="this.form.action = this.form.action.split('#')[0] + location.hash; this.form.submit()">
+                <option value="">All Sonarr/Radarr instances</option>
+                {% for arr in arr_instances %}<option value="{{ arr.id }}" {% if arr.id == arr_filter %}selected{% endif %}>{{ arr.name }}</option>{% endfor %}
+            </select>
+        </form>
+        {% endif %}
+    {% endcall %}
 
     {% if not arr_instances %}
     <div class="card"><div class="empty-state"><i class="bi bi-arrow-up-circle"></i>No Sonarr/Radarr instances configured. <a href="{{ url_for('new_arr_instance') }}">Add one</a> to check it for upgrades.</div></div>

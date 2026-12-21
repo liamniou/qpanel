@@ -10,7 +10,10 @@
 {% block content %}
     {% call page_header('Add Sonarr / Radarr' if is_new else values.name,
                         'Connect a Sonarr or Radarr instance and choose what qPanel does with it.' if is_new else values.url) %}
-        {% if not is_new %}{{ status_badge(status) }}{% endif %}
+        {% if not is_new %}
+            {{ status_badge(status) }}
+            <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('upgrades', arr_id=arr.id) }}"><i class="bi bi-arrow-up-circle"></i>Upgrades ({{ found_count }})</a>
+        {% endif %}
     {% endcall %}
 
     {% set groups = [('Instance', [('connection', 'Connection', 'bi-plug')]),
@@ -94,7 +97,7 @@
                             </div>
                             {% if not is_new %}
                             <div class="d-flex gap-2 flex-wrap justify-content-end">
-                                <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('upgrades') }}"><i class="bi bi-stars"></i>Found ({{ found_count }})</a>
+                                <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('upgrades', arr_id=arr.id) }}"><i class="bi bi-stars"></i>Found ({{ found_count }})</a>
                                 <button type="submit" form="check-now-form" class="btn btn-outline-secondary btn-sm" {% if arr.id in running %}disabled{% endif %}><i class="bi bi-search"></i>Check now</button>
                             </div>
                             {% endif %}

@@ -76,11 +76,22 @@
                             <h3 class="card-title">Orphaned files</h3>
                             <p class="card-description">Files on disk not referenced by any torrent. Configure scanning per instance under <em>Instances → Orphaned files</em>.</p>
                         </div>
-                        {% if orphaned_files %}
-                        <form method="post" action="{{ url_for('clear_orphaned_files') }}" onsubmit="return confirm('Clear all orphaned file entries?');">
-                            <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i>Clear all</button>
-                        </form>
-                        {% endif %}
+                        <div class="d-flex gap-2 align-items-center">
+                            <form method="get" action="{{ url_for('activity') }}">
+                                <input type="hidden" name="tab" value="orphaned">
+                                <select class="form-select form-select-sm" name="instance_id" onchange="this.form.submit()" aria-label="Filter by instance">
+                                    <option value="">All instances</option>
+                                    {% for inst in instances %}<option value="{{ inst.id }}" {% if inst.id == instance_filter %}selected{% endif %}>{{ inst.name }}</option>{% endfor %}
+                                </select>
+                            </form>
+                            {% if orphaned_files %}
+                            {% set filtered = instances|selectattr('id', 'equalto', instance_filter)|first if instance_filter else none %}
+                            <form method="post" action="{{ url_for('clear_orphaned_files') }}" onsubmit='return confirm({{ ("Clear the orphaned file entries of " ~ filtered.name ~ "?" if filtered else "Clear all orphaned file entries?")|tojson }});'>
+                                {% if filtered %}<input type="hidden" name="instance_id" value="{{ filtered.id }}">{% endif %}
+                                <button type="submit" class="btn btn-outline-danger btn-sm"><i class="bi bi-trash"></i>{{ 'Clear' if filtered else 'Clear all' }}</button>
+                            </form>
+                            {% endif %}
+                        </div>
                     </div>
                     <div class="card-body pt-3">
                         <div class="chip-row">
