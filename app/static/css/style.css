@@ -535,9 +535,4 @@ html.page-switching .page-skeleton { display: block; }
 @media (min-width: 768px) { .sk-nav { display: block; } .sk-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (min-width: 1200px) { .sk-grid { grid-template-columns: repeat(3, 1fr); } }
 
-/* Switching pages cross-fades the old page into the new one rather than showing a blank frame (Chromium, Safari) */
-@media (prefers-reduced-motion: no-preference) {
-  @view-transition { navigation: auto; }
-}
-::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.15s; }
 @media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
