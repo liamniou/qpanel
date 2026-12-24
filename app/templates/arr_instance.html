@@ -80,6 +80,9 @@
                             {{ switch_row('remove_category_on_cf_not_upgrade', 'Remove qBittorrent category for "Not a Custom Format upgrade" downloads',
                                           "Completed downloads this instance refuses to import only because they don't improve on existing files' custom formats get their category cleared, so they leave the queue and keep seeding. Other import errors are left alone.",
                                           values.remove_category_on_cf_not_upgrade) }}
+                            {{ switch_row('remove_category_on_quality_not_upgrade', 'Remove qBittorrent category for lower-quality downloads',
+                                          'The same for downloads refused as "Not an upgrade for existing file", e.g. a 1080p release when the 2160p one is already imported. A missing or TBA episode title is ignored on files that are refused for this reason.',
+                                          values.remove_category_on_quality_not_upgrade) }}
                         </div>
                     </div>
                 </section>

@@ -80,7 +80,8 @@
                     <div class="chip-row">
                         {% if upgrade.enabled %}<span class="badge badge-outline">Upgrade checks: {{ upgrade.count }} every {{ upgrade.interval_hours }}h</span>{% endif %}
                         {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge badge-outline">CF reject cleanup</span>{% endif %}
-                        {% if not upgrade.enabled and not arr.remove_category_on_cf_not_upgrade %}<span class="text-muted">No automations enabled</span>{% endif %}
+                        {% if arr.remove_category_on_quality_not_upgrade %}<span class="badge badge-outline">Quality reject cleanup</span>{% endif %}
+                        {% if not upgrade.enabled and not arr.remove_category_on_cf_not_upgrade and not arr.remove_category_on_quality_not_upgrade %}<span class="text-muted">No automations enabled</span>{% endif %}
                     </div>
                     <div class="instance-stats">
                         {% if upgrade.enabled or found %}

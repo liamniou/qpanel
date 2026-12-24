@@ -58,7 +58,7 @@
         <div class="card-header with-actions">
             <div>
                 <h3 class="card-title">Sonarr / Radarr</h3>
-                <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, to clear categories of "Not a Custom Format upgrade" downloads, and to find better releases for the <a href="{{ url_for('upgrades') }}">Upgrades</a> page. Open an instance to edit its connection and automations.</p>
+                <p class="card-description">Used to keep downloads awaiting import out of noHL tagging, to clear categories of downloads that are not an upgrade, and to find better releases for the <a href="{{ url_for('upgrades') }}">Upgrades</a> page. Open an instance to edit its connection and automations.</p>
             </div>
             <a href="{{ url_for('new_arr_instance') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-lg"></i>Add Sonarr / Radarr</a>
         </div>
@@ -80,8 +80,9 @@
                             <td>
                                 <div class="chip-row">
                                 {% if arr.remove_category_on_cf_not_upgrade %}<span class="badge badge-outline">CF reject cleanup</span>{% endif %}
+                                {% if arr.remove_category_on_quality_not_upgrade %}<span class="badge badge-outline">Quality reject cleanup</span>{% endif %}
                                 {% if upgrade.enabled %}<span class="badge badge-outline">Upgrade checks: {{ upgrade.count }} every {{ upgrade.interval_hours }}h</span>{% endif %}
-                                {% if not arr.remove_category_on_cf_not_upgrade and not upgrade.enabled %}<span class="text-muted">—</span>{% endif %}
+                                {% if not arr.remove_category_on_cf_not_upgrade and not arr.remove_category_on_quality_not_upgrade and not upgrade.enabled %}<span class="text-muted">—</span>{% endif %}
                                 </div>
                             </td>
                             <td class="text-end">

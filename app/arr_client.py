@@ -18,7 +18,10 @@ LIBRARY_CHUNK_SIZE = 64 * 1024
 EDITOR_BATCH_SIZE = 500
 
 CF_NOT_UPGRADE_PREFIX = "Not a Custom Format upgrade"
-# Messages that may accompany CF rejections in a partially imported season pack
+# Followed by "episode file(s)" in Sonarr and "movie file" in Radarr
+QUALITY_NOT_UPGRADE_PREFIX = "Not an upgrade for existing"
+TITLE_PENDING_MESSAGES = ("Episode has a TBA title and recently aired", "Episode does not have a title and recently aired")
+# Messages that may accompany rejections in a partially imported season pack
 BENIGN_MESSAGE_SUBSTRINGS = ("already imported",)
 IMPORT_STUCK_STATES = ("importPending", "importBlocked")
 
@@ -146,15 +149,22 @@ def find_import_blocked_hashes(arr):
     }
 
 
-def find_cf_not_upgrade_downloads(arr):
+def find_not_upgrade_downloads(arr, custom_format=True, quality=False):
     """
-    Returns {torrent_hash_lowercase: title} for completed downloads that are stuck in the
-    queue only because their files are "Not a Custom Format upgrade" for existing files.
+    Returns {torrent_hash_lowercase: reason} for completed downloads that are stuck in the queue
+    only because their files are no upgrade for existing files: "Not a Custom Format upgrade"
+    (custom_format) and/or "Not an upgrade for existing ... file", a lower quality (quality).
 
     Sonarr returns one queue record per episode, so messages are aggregated per downloadId.
-    A download qualifies only if at least one message is a CF rejection and every other
+    A download qualifies only if at least one message is such a rejection and every other
     message is benign (e.g. "already imported"), so real import problems stay visible.
     """
+    reasons = {}
+    if custom_format:
+        reasons[CF_NOT_UPGRADE_PREFIX] = 'not a Custom Format upgrade'
+    if quality:
+        reasons[QUALITY_NOT_UPGRADE_PREFIX] = 'not a quality upgrade'
+
     downloads = {}
     for record in get_queue(arr):
         download_id = record.get('downloadId')
@@ -162,22 +172,30 @@ def find_cf_not_upgrade_downloads(arr):
             continue
         if record.get('status') != 'completed' or record.get('trackedDownloadState') not in IMPORT_STUCK_STATES:
             continue
-
-        entry = downloads.setdefault(download_id.lower(), {'title': record.get('title', ''), 'messages': []})
-        for status in record.get('statusMessages') or []:
-            entry['messages'].extend(status.get('messages') or [])
+        # One list of messages per file
+        downloads.setdefault(download_id.lower(), []).extend(
+            status.get('messages') or [] for status in record.get('statusMessages') or [])
 
     result = {}
-    for torrent_hash, entry in downloads.items():
-        messages = entry['messages']
-        has_cf_rejection = any(m.startswith(CF_NOT_UPGRADE_PREFIX) for m in messages)
-        all_ignorable = all(
-            m.startswith(CF_NOT_UPGRADE_PREFIX) or any(s in m for s in BENIGN_MESSAGE_SUBSTRINGS)
-            for m in messages
-        )
-        if has_cf_rejection and all_ignorable:
-            result[torrent_hash] = entry['title']
+    for torrent_hash, files in downloads.items():
+        found = {prefix for messages in files for m in messages for prefix in reasons if m.startswith(prefix)}
+        if found and all(_only_not_upgrade(messages, tuple(reasons)) for messages in files):
+            result[torrent_hash] = ' / '.join(reason for prefix, reason in reasons.items() if prefix in found)
     return result
+
+
+def _only_not_upgrade(messages, prefixes):
+    """Whether a file's messages are all rejections with one of the prefixes, or benign."""
+    # A missing title only delays the import, so it doesn't matter for a file that is rejected for its
+    # quality anyway. A file without that rejection may still be imported once it has a title.
+    title_ignorable = QUALITY_NOT_UPGRADE_PREFIX in prefixes and any(
+        m.startswith(QUALITY_NOT_UPGRADE_PREFIX) for m in messages)
+    return all(
+        m.startswith(prefixes)
+        or any(s in m for s in BENIGN_MESSAGE_SUBSTRINGS)
+        or (title_ignorable and m in TITLE_PENDING_MESSAGES)
+        for m in messages
+    )
 
 
 # --- Upgrade checks ---

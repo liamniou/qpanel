@@ -110,13 +110,13 @@ def run_all_jobs():
                     db.session.rollback()
         timer.lap('nohl')
         
-        # Phase 3b: Clear category for arr downloads rejected as "Not a Custom Format upgrade"
-        logger.info("Phase 3b: Checking arr queues for 'Not a Custom Format upgrade' downloads...")
+        # Phase 3b: Clear category for arr downloads rejected as no upgrade for existing files
+        logger.info("Phase 3b: Checking arr queues for downloads that are not an upgrade...")
         try:
-            clear_category_for_cf_not_upgrade(instance_cache)
+            clear_category_for_not_upgrade(instance_cache)
             db.session.commit()
         except Exception as e:
-            logger.error(f"Error in clear_category_for_cf_not_upgrade: {e}")
+            logger.error(f"Error in clear_category_for_not_upgrade: {e}")
             db.session.rollback()
         timer.lap('arr_categories')
         
@@ -468,22 +468,28 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
     except Exception as e:
         logger.error(f"Failed to check for no hard links for {instance.name}: {e}")
 
-def clear_category_for_cf_not_upgrade(instance_cache):
+def clear_category_for_not_upgrade(instance_cache):
     """
     Removes the qBittorrent category from torrents that Sonarr/Radarr refuse to import because
-    they are "Not a Custom Format upgrade". Without its category the arr stops tracking the
-    download, so it disappears from the arr queue while the torrent keeps seeding.
+    they are no upgrade for existing files: by custom formats and/or by quality, as enabled on the
+    arr instance. Without its category the arr stops tracking the download, so it disappears from the arr queue while the torrent keeps seeding.
     """
-    from arr_client import find_cf_not_upgrade_downloads
+    from arr_client import find_not_upgrade_downloads
 
-    for arr in ArrInstance.query.filter_by(remove_category_on_cf_not_upgrade=True).all():
+    for arr in ArrInstance.query.all():
+        if not (arr.remove_category_on_cf_not_upgrade or arr.remove_category_on_quality_not_upgrade):
+            continue
         try:
-            rejected = find_cf_not_upgrade_downloads(arr)
+            rejected = find_not_upgrade_downloads(
+                arr,
+                custom_format=bool(arr.remove_category_on_cf_not_upgrade),
+                quality=bool(arr.remove_category_on_quality_not_upgrade),
+            )
         except Exception as e:
             logger.error(f"Failed to read queue from arr instance '{arr.name}': {e}")
             continue
 
-        logger.info(f"'{arr.name}' has {len(rejected)} download(s) stuck as 'Not a Custom Format upgrade'.")
+        logger.info(f"'{arr.name}' has {len(rejected)} download(s) stuck because they are not an upgrade.")
         if not rejected:
             continue
 
@@ -493,6 +499,7 @@ def clear_category_for_cf_not_upgrade(instance_cache):
                 if torrent.hash.lower() not in rejected or not torrent.category:
                     continue
                 old_category = torrent.category
+                reason = rejected[torrent.hash.lower()]
                 try:
                     client.torrents_set_category(category='', torrent_hashes=torrent.hash)
                     torrent.category = ''
@@ -500,11 +507,11 @@ def clear_category_for_cf_not_upgrade(instance_cache):
                     logger.error(f"Failed to clear category for '{torrent.name}' on '{instance.name}': {e}")
                     continue
                 metrics.count_action(instance.name, 'category_removed')
-                logger.info(f"Removed category '{old_category}' from '{torrent.name}' on '{instance.name}' ({arr.name}: not a Custom Format upgrade).")
+                logger.info(f"Removed category '{old_category}' from '{torrent.name}' on '{instance.name}' ({arr.name}: {reason}).")
                 db.session.add(ActionLog(
                     instance_id=instance.id,
                     action=f"Removed category '{old_category}' from '{torrent.name}'",
-                    details=f"{arr.name}: not a Custom Format upgrade for existing file(s); removed from {arr.arr_type} queue."
+                    details=f"{arr.name}: {reason} for existing file(s); removed from {arr.arr_type} queue."
                 ))
 
 def tag_unregistered_torrents_for_instance(instance, client, torrents):

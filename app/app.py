@@ -142,6 +142,7 @@ class ArrInstance(db.Model):
     url = db.Column(db.String(200), nullable=False)
     api_key = db.Column(db.String(100), nullable=False)
     remove_category_on_cf_not_upgrade = db.Column(db.Boolean, default=False)
+    remove_category_on_quality_not_upgrade = db.Column(db.Boolean, default=False)
     # Upgrade checks (see upgrade_search.py). Empty columns mean the defaults from upgrade_settings().
     upgrade_enabled = db.Column(db.Boolean, default=False)
     upgrade_count = db.Column(db.Integer)
@@ -473,6 +474,7 @@ def _arr_values(arr):
         'arr_type': arr.arr_type or 'sonarr',
         'url': arr.url or '',
         'remove_category_on_cf_not_upgrade': bool(arr.remove_category_on_cf_not_upgrade),
+        'remove_category_on_quality_not_upgrade': bool(arr.remove_category_on_quality_not_upgrade),
         'upgrade': arr.upgrade_settings(),
     }
 
@@ -520,6 +522,7 @@ def _arr_form_values(arr, errors):
         'url': form.get('url', '').strip().rstrip('/'),
         'api_key': form.get('api_key', '').strip(),
         'remove_category_on_cf_not_upgrade': form.get('remove_category_on_cf_not_upgrade') == 'true',
+        'remove_category_on_quality_not_upgrade': form.get('remove_category_on_quality_not_upgrade') == 'true',
     }
     if not values['name'] or not values['url'] or values['arr_type'] not in ARR_TYPES:
         errors.append('Name, type and URL are required.')
@@ -1295,7 +1298,8 @@ def ensure_schema():
         'arr_instance': [('upgrade_enabled', 'BOOLEAN'), ('upgrade_count', 'INTEGER'), ('upgrade_interval_hours', 'INTEGER'),
                          ('upgrade_tag', 'VARCHAR(100)'), ('upgrade_ignore_tag', 'VARCHAR(100)'), ('upgrade_status', 'VARCHAR(20)'),
                          ('upgrade_quality_profile_id', 'INTEGER'), ('upgrade_restart_rounds', 'BOOLEAN'),
-                         ('upgrade_last_run', 'DATETIME'), ('upgrade_last_result', 'TEXT'), ('upgrade_resume', 'TEXT')],
+                         ('upgrade_last_run', 'DATETIME'), ('upgrade_last_result', 'TEXT'), ('upgrade_resume', 'TEXT'),
+                         ('remove_category_on_quality_not_upgrade', 'BOOLEAN')],
     }
     with db.engine.begin() as conn:
         for table, columns in added.items():
