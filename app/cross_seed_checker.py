@@ -24,7 +24,10 @@ def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
         instance: The Instance object
         client: The qBittorrent client
         torrents: Optional pre-fetched torrent list (for memory optimization)
+
+    Returns how many torrents were paused, and the error that stopped the check, if any.
     """
+    changes = {'paused': 0}
     settings = load_settings()
     try:
         # Use pre-fetched torrents if provided, otherwise fetch them
@@ -38,6 +41,7 @@ def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
             if torrent.name in paused_torrent_names and not _is_paused(torrent.state):
                 client.torrents_pause(torrent_hashes=torrent.hash)
                 metrics.count_action(instance.name, 'cross_seed_paused')
+                changes['paused'] += 1
 
                 # Get tracker and format message first
                 http_tracker = next((t.url for t in torrent.trackers if t.url.startswith('http')), 'N/A')
@@ -60,6 +64,8 @@ def pause_cross_seeded_torrents_for_instance(instance, client, torrents=None):
         db.session.commit()
     except Exception as e:
         logging.error(f"Error checking for cross-seeded torrents on {instance.name}: {e}")
+        changes['error'] = str(e) or type(e).__name__
+    return changes
 
 
 def pause_cross_seeded_torrents_job():

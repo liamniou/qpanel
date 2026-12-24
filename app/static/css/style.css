@@ -468,6 +468,16 @@ textarea.form-control { font-family: var(--font-mono); font-size: 0.8125rem; }
 
 /* Upgrades */
 .sectioned-wide .section-content { max-width: 96rem; }
+.job-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem 1.5rem; padding: 1rem 0; border-top: 1px solid var(--border); }
+#jobs-error + .job-row { border-top: 0; padding-top: 0; }
+.job-row:last-child { padding-bottom: 0; }
+.job-controls { display: flex; align-items: center; gap: 0.5rem; }
+.job-result { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.job-errors { flex-basis: 100%; }
+.job-errors:empty { display: none; }
+@media (max-width: 575.98px) { .job-row { grid-template-columns: minmax(0, 1fr); } .job-controls { order: 1; } }
+.job-interval { width: 7.5rem; }
+.job-interval .input-group-text { background: transparent; border-color: var(--input); color: var(--muted-foreground); }
 .upgrade-table td { vertical-align: top; }
 .upgrade-title { min-width: 10rem; }
 .upgrade-release { min-width: 14rem; }

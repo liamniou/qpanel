@@ -1,6 +1,7 @@
-from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, TrackerSeedTime, record_instance_status
+from app import app, db, Instance, ActionLog, OrphanedFile, ArrInstance, TrackerSeedTime, JobState, record_instance_status
 from qbt_client import get_client, get_all_torrents
 import arr_client
+import jobs
 import metrics
 from flask import flash
 import logging
@@ -13,161 +14,175 @@ from datetime import datetime, timedelta
 from typing import Optional, Set, List, Tuple, Dict, Any
 from urllib.parse import urlparse
 from collections import defaultdict
+import json
 import re
 import gc
+import threading
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
 
-def run_all_jobs():
+def _fetch_torrents():
     """
-    Unified scheduler job that fetches torrents ONCE per instance and runs all tasks.
-    This significantly reduces memory usage by avoiding redundant API calls.
+    Every reachable qBittorrent instance's torrents, fetched once for all jobs of a pass, which avoids
+    redundant API calls: {instance id: {'instance', 'client', 'torrents'}}. Records the instances' status.
     """
-    from cross_seed_checker import pause_cross_seeded_torrents_for_instance
-    
-    with app.app_context():
-        logger.info("=== Starting unified scheduler cycle ===")
-        timer = metrics.CycleTimer()
-        
-        all_instances = Instance.query.all()
-        
-        # Cache for torrent data: {instance_id: {'client': client, 'torrents': torrents}}
-        instance_cache: Dict[int, Dict[str, Any]] = {}
-        
-        # Phase 1: Fetch all torrent data once per instance
-        logger.info("Phase 1: Fetching torrent data from all instances...")
-        for instance in all_instances:
-            try:
-                client = get_client(instance)
-                if client:
-                    # app_version() raises when unreachable; get_all_torrents() would just return [].
-                    version = client.app_version()
-                    torrents = get_all_torrents(client)
-                    instance_cache[instance.id] = {
-                        'client': client,
-                        'torrents': torrents,
-                        'instance': instance
-                    }
-                    record_instance_status(instance.id, {'status': 'Online', 'version': version})
-                    metrics.record_torrents(instance.id, torrents)
-                    metrics.init_actions(instance.name)
-                    logger.info(f"Fetched {len(torrents)} torrents from '{instance.name}'")
-                else:
-                    record_instance_status(instance.id, {'status': 'Offline', 'error': 'Could not connect.'})
-                    metrics.record_torrents(instance.id, None)
-                    logger.warning(f"Could not connect to instance '{instance.name}'")
-            except Exception as e:
-                record_instance_status(instance.id, {'status': 'Offline', 'error': str(e)})
-                metrics.record_torrents(instance.id, None)
-                logger.error(f"Error fetching torrents from '{instance.name}': {e}")
-        timer.lap('fetch')
-
-        # Phase 1b: Sonarr/Radarr status, shown in the sidebar
-        for arr in ArrInstance.query.all():
-            status = arr_client.check_status(arr, timeout=10)
-            if status['status'] != 'Online':
-                logger.warning(f"Could not reach '{arr.name}': {status['error']}")
-        timer.lap('arr_status')
-        
-        # Phase 2: Run tag_unregistered_torrents
-        logger.info("Phase 2: Checking for unregistered torrents...")
-        for instance in Instance.query.filter_by(tag_unregistered_torrents=True).all():
-            if instance.id in instance_cache:
-                try:
-                    cache = instance_cache[instance.id]
-                    tag_unregistered_torrents_for_instance(
-                        cache['instance'], 
-                        cache['client'], 
-                        cache['torrents']
-                    )
-                    db.session.commit()
-                except Exception as e:
-                    logger.error(f"Error in tag_unregistered_torrents for '{instance.name}': {e}")
-                    db.session.rollback()
-        timer.lap('unregistered')
-        
-        # Phase 3: Run tag_torrents_with_no_hard_links
-        logger.info("Phase 3: Checking for torrents with no hard links...")
-        nohl_instances = Instance.query.filter_by(tag_nohardlinks=True).all()
-        arr_import_blocked = None
-        if any(i.nohl_skip_arr_import_blocked for i in nohl_instances):
-            arr_import_blocked = get_arr_import_blocked_hashes()
-        for instance in nohl_instances:
-            if instance.id in instance_cache:
-                try:
-                    cache = instance_cache[instance.id]
-                    tag_torrents_with_no_hard_links(
-                        cache['instance'], 
-                        cache['client'], 
-                        cache['torrents'],
-                        arr_import_blocked if instance.nohl_skip_arr_import_blocked else set()
-                    )
-                    db.session.commit()
-                except Exception as e:
-                    logger.error(f"Error in tag_torrents_with_no_hard_links for '{instance.name}': {e}")
-                    db.session.rollback()
-        timer.lap('nohl')
-        
-        # Phase 3b: Clear category for arr downloads rejected as no upgrade for existing files
-        logger.info("Phase 3b: Checking arr queues for downloads that are not an upgrade...")
+    instance_cache: Dict[int, Dict[str, Any]] = {}
+    for instance in Instance.query.all():
         try:
-            clear_category_for_not_upgrade(instance_cache)
+            client = get_client(instance)
+            if client:
+                # app_version() raises when unreachable; get_all_torrents() would just return [].
+                version = client.app_version()
+                torrents = get_all_torrents(client)
+                instance_cache[instance.id] = {
+                    'client': client,
+                    'torrents': torrents,
+                    'instance': instance
+                }
+                record_instance_status(instance.id, {'status': 'Online', 'version': version})
+                metrics.record_torrents(instance.id, torrents)
+                metrics.init_actions(instance.name)
+                logger.info(f"Fetched {len(torrents)} torrents from '{instance.name}'")
+            else:
+                record_instance_status(instance.id, {'status': 'Offline', 'error': 'Could not connect.'})
+                metrics.record_torrents(instance.id, None)
+                logger.warning(f"Could not connect to instance '{instance.name}'")
+        except Exception as e:
+            record_instance_status(instance.id, {'status': 'Offline', 'error': str(e)})
+            metrics.record_torrents(instance.id, None)
+            logger.error(f"Error fetching torrents from '{instance.name}': {e}")
+    return instance_cache
+
+
+def _run_on_instances(instances, instance_cache, result, run):
+    """Calls run(instance, client, torrents) for each instance, collecting the changes it returns and errors."""
+    result.enabled = bool(instances)
+    for instance in instances:
+        name = instance.name
+        cache = instance_cache.get(instance.id)
+        if cache is None:
+            result.errors.append(f"'{name}' could not be reached.")
+            continue
+        try:
+            error = result.add(run(cache['instance'], cache['client'], cache['torrents']))
             db.session.commit()
         except Exception as e:
-            logger.error(f"Error in clear_category_for_not_upgrade: {e}")
             db.session.rollback()
-        timer.lap('arr_categories')
-        
-        # Phase 4: Apply rules
-        logger.info("Phase 4: Applying rules...")
-        for instance in all_instances:
-            if instance.id in instance_cache:
-                try:
-                    cache = instance_cache[instance.id]
-                    apply_rules_for_instance(
-                        cache['instance'], 
-                        cache['client'], 
-                        cache['torrents']
-                    )
-                    db.session.commit()
-                except Exception as e:
-                    logger.error(f"Error in apply_rules for '{instance.name}': {e}")
-                    db.session.rollback()
-        timer.lap('rules')
-        
-        # Phase 5: Pause cross-seeded torrents
-        logger.info("Phase 5: Checking for cross-seeded torrents...")
-        for instance in Instance.query.filter_by(pause_cross_seeded_torrents=True).all():
-            if instance.id in instance_cache:
-                try:
-                    cache = instance_cache[instance.id]
-                    pause_cross_seeded_torrents_for_instance(
-                        cache['instance'], 
-                        cache['client'],
-                        cache['torrents']
-                    )
-                except Exception as e:
-                    logger.error(f"Error in pause_cross_seeded_torrents for '{instance.name}': {e}")
-        timer.lap('cross_seed')
-        
-        # Phase 6: Detect orphaned files (uses cached torrent data)
-        logger.info("Phase 6: Detecting orphaned files...")
-        try:
-            detect_orphaned_files_job_optimized(instance_cache)
-        except Exception as e:
-            logger.error(f"Error in detect_orphaned_files: {e}")
-            db.session.rollback()
-        timer.lap('orphaned')
-        
-        # Cleanup: Clear cache and force garbage collection
-        logger.info("Cleanup: Releasing memory...")
+            logger.error(f"Error in {run.__name__} for '{name}': {e}")
+            error = str(e) or type(e).__name__
+        if error:
+            result.errors.append(f"'{name}': {error}")
+
+
+def _status_job(instance_cache, result):
+    """The instances' status was recorded when their torrents were fetched; this adds Sonarr/Radarr, for the sidebar."""
+    instances, arrs = Instance.query.all(), ArrInstance.query.all()
+    result.enabled = bool(instances or arrs)
+    result.errors += [f"'{i.name}' could not be reached." for i in instances if i.id not in instance_cache]
+    for arr in arrs:
+        status = arr_client.check_status(arr, timeout=10)
+        if status['status'] != 'Online':
+            logger.warning(f"Could not reach '{arr.name}': {status['error']}")
+            result.errors.append(f"'{arr.name}' could not be reached: {status['error']}")
+    total = len(instances) + len(arrs)
+    if total:
+        torrents = sum(len(cache['torrents']) for cache in instance_cache.values())
+        result.summary = f"{total - len(result.errors)} of {total} instances online, {torrents:,} torrents."
+
+
+def _unregistered_job(instance_cache, result):
+    _run_on_instances(Instance.query.filter_by(tag_unregistered_torrents=True).all(), instance_cache, result,
+                      tag_unregistered_torrents_for_instance)
+
+
+def _nohl_job(instance_cache, result):
+    instances = Instance.query.filter_by(tag_nohardlinks=True).all()
+    arr_import_blocked = None
+    if any(i.nohl_skip_arr_import_blocked for i in instances):
+        arr_import_blocked = get_arr_import_blocked_hashes()
+        if arr_import_blocked is None:
+            result.errors.append("A Sonarr/Radarr queue could not be read, so instances that ignore torrents awaiting import got no new tags.")
+
+    def tag_no_hard_links(instance, client, torrents):
+        return tag_torrents_with_no_hard_links(
+            instance, client, torrents, arr_import_blocked if instance.nohl_skip_arr_import_blocked else set())
+
+    _run_on_instances(instances, instance_cache, result, tag_no_hard_links)
+
+
+def _rules_job(instance_cache, result):
+    _run_on_instances([i for i in Instance.query.all() if i.rules], instance_cache, result, apply_rules_for_instance)
+
+
+def _cross_seed_job(instance_cache, result):
+    from cross_seed_checker import pause_cross_seeded_torrents_for_instance
+    _run_on_instances(Instance.query.filter_by(pause_cross_seeded_torrents=True).all(), instance_cache, result,
+                      pause_cross_seeded_torrents_for_instance)
+
+
+def _run_pass(keys):
+    """Runs the given jobs in order, on one fetch of the torrents, and saves each one's result."""
+    functions = {
+        'status': _status_job,
+        'unregistered': _unregistered_job,
+        'nohl': _nohl_job,
+        'arr_categories': clear_category_for_not_upgrade,
+        'rules': _rules_job,
+        'cross_seed': _cross_seed_job,
+        'orphaned': detect_orphaned_files_job_optimized,
+    }
+    with app.app_context():
+        logger.info(f"=== Starting jobs: {', '.join(keys)} ===")
+        # All jobs of a pass get the same time, so those with the same interval stay together.
+        started = datetime.utcnow()
+        timer = metrics.CycleTimer()
+        instance_cache = _fetch_torrents()
+        timer.lap('fetch')
+
+        for key in keys:
+            result = jobs.JobResult()
+            try:
+                functions[key](instance_cache, result)
+                db.session.commit()
+            except Exception as e:
+                logger.exception(f"Job '{key}' failed")
+                db.session.rollback()
+                result.errors.append(str(e) or type(e).__name__)
+            # The metrics' phase name predates the status job.
+            outcome = result.as_dict(timer.lap('arr_status' if key == 'status' else key))
+            logger.info(f"Job '{key}': {outcome['message']}")
+            try:
+                db.session.merge(JobState(job=key, last_run=started, last_result=json.dumps(outcome)))
+                db.session.commit()
+            except Exception:
+                logger.exception(f"Could not save the result of job '{key}'")
+                db.session.rollback()
+            jobs.queue.done(key)
+
+        # Release memory
         instance_cache.clear()
         gc.collect()
-        
         timer.finish()
-        logger.info("=== Unified scheduler cycle complete ===")
+        logger.info("=== Jobs complete ===")
+
+
+def _due_jobs():
+    with app.app_context():
+        last_runs = {row.job: row.last_run for row in JobState.query.all()}
+    return jobs.due(last_runs, jobs.intervals(load_settings()), datetime.utcnow())
+
+
+def run_due_jobs():
+    """Scheduler job: runs the jobs whose interval has passed, unless a pass is still running."""
+    jobs.queue.run(_run_pass, find_due=_due_jobs)
+
+
+def start_jobs(keys):
+    """Runs the jobs now, in the background, or right after the pass that is running."""
+    jobs.queue.request(keys)
+    threading.Thread(target=jobs.queue.run, args=(_run_pass,), kwargs={'wait': True}, name='run-jobs', daemon=True).start()
 
 
 RULE_LIMIT_FIELDS = ('share_limit_ratio', 'share_limit_time', 'max_upload_speed', 'max_download_speed')
@@ -263,14 +278,15 @@ def matching_pure_stop_rule(rules, torrent):
 
 def apply_rules_for_instance(instance, client, torrents):
     """
-    Applies rules to a single instance.
+    Applies rules to a single instance. Returns how many torrents were updated.
     """
     logger.info(f"Checking rules for instance: {instance.name}")
     logger.debug(f"Found {len(torrents)} torrents in '{instance.name}'.")
 
     rules = list(instance.rules)  # already in this instance's configured order
     if not rules:
-        return
+        return {}
+    updated = 0
     seed_times = load_tracker_seed_times() if any(rule.use_tracker_seed_time for rule in rules) else {}
     matches = {rule.id: 0 for rule in rules}
 
@@ -333,8 +349,10 @@ def apply_rules_for_instance(instance, client, torrents):
         log_entry = ActionLog(instance_id=instance.id, action=f"Applied {label} {rule_names} to '{torrent.name}'", details=", ".join(details_parts))
         db.session.add(log_entry)
         metrics.count_action(instance.name, 'rule_applied')
+        updated += 1
 
     metrics.record_rule_matches(instance.id, matches)
+    return {'updated': updated}
 
 def get_arr_import_blocked_hashes() -> Optional[Set[str]]:
     """
@@ -382,11 +400,14 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
     Torrents whose hash is in arr_import_blocked are not tagged, since they are still waiting
     for (manual) import. arr_import_blocked=None means the arr state is unknown, so no new
     tags are added this cycle.
+
+    Returns how many torrents were tagged and untagged, and the error that stopped the check, if any.
     """
     if not instance.qbt_download_dir or not instance.mapped_download_dir:
         logger.warning(f"Skipping no hard link check for instance '{instance.name}' because path mapping is not configured.")
-        return
+        return {'error': 'path mapping is not configured.'}
 
+    changes = {'tagged': 0, 'untagged': 0}
     try:
         logger.info(f"Checking for torrents with no hard links in '{instance.name}'.")
 
@@ -418,6 +439,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                 if has_noHL_tag:
                     client.torrents_remove_tags(tags='noHL', torrent_hashes=torrent.hash)
                     metrics.count_action(instance.name, 'nohl_untagged')
+                    changes['untagged'] += 1
                     logger.info(f"Removed 'noHL' tag from '{torrent.name}' as it now has hard links.")
                     
                     # Reset share limits to global settings when noHL tag is removed
@@ -450,6 +472,7 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
                                 continue
                             client.torrents_add_tags(tags='noHL', torrent_hashes=torrent.hash)
                             metrics.count_action(instance.name, 'nohl_tagged')
+                            changes['tagged'] += 1
                             logger.info(f"Added 'noHL' tag to '{torrent.name}' as it has no hard links outside qBittorrent and was completed over an hour ago.")
                             details = "No hard links outside qBittorrent; completed over an hour ago."
 
@@ -467,18 +490,23 @@ def tag_torrents_with_no_hard_links(instance, client, torrents, arr_import_block
         
     except Exception as e:
         logger.error(f"Failed to check for no hard links for {instance.name}: {e}")
+        # Returned rather than raised, so that the changes made so far are still logged.
+        changes['error'] = str(e) or type(e).__name__
+    return changes
 
-def clear_category_for_not_upgrade(instance_cache):
+def clear_category_for_not_upgrade(instance_cache, result):
     """
     Removes the qBittorrent category from torrents that Sonarr/Radarr refuse to import because
     they are no upgrade for existing files: by custom formats and/or by quality, as enabled on the
-    arr instance. Without its category the arr stops tracking the download, so it disappears from the arr queue while the torrent keeps seeding.
+    arr instance. Without its category the arr stops tracking the download, so it disappears from
+    the arr queue while the torrent keeps seeding.
     """
     from arr_client import find_not_upgrade_downloads
 
     for arr in ArrInstance.query.all():
         if not (arr.remove_category_on_cf_not_upgrade or arr.remove_category_on_quality_not_upgrade):
             continue
+        result.enabled = True
         try:
             rejected = find_not_upgrade_downloads(
                 arr,
@@ -487,6 +515,7 @@ def clear_category_for_not_upgrade(instance_cache):
             )
         except Exception as e:
             logger.error(f"Failed to read queue from arr instance '{arr.name}': {e}")
+            result.errors.append(f"Could not read the queue of '{arr.name}': {e}")
             continue
 
         logger.info(f"'{arr.name}' has {len(rejected)} download(s) stuck because they are not an upgrade.")
@@ -505,8 +534,10 @@ def clear_category_for_not_upgrade(instance_cache):
                     torrent.category = ''
                 except Exception as e:
                     logger.error(f"Failed to clear category for '{torrent.name}' on '{instance.name}': {e}")
+                    result.errors.append(f"'{torrent.name}' on '{instance.name}': {e}")
                     continue
                 metrics.count_action(instance.name, 'category_removed')
+                result.add({'cleared': 1})
                 logger.info(f"Removed category '{old_category}' from '{torrent.name}' on '{instance.name}' ({arr.name}: {reason}).")
                 db.session.add(ActionLog(
                     instance_id=instance.id,
@@ -515,7 +546,11 @@ def clear_category_for_not_upgrade(instance_cache):
                 ))
 
 def tag_unregistered_torrents_for_instance(instance, client, torrents):
-    """Tags torrents with 'unregistered' if their tracker status indicates they are no longer registered."""
+    """
+    Tags torrents with 'unregistered' if their tracker status indicates they are no longer registered.
+    Returns how many were tagged and untagged.
+    """
+    changes = {'tagged': 0, 'untagged': 0}
     UNREGISTERED_STATUS_SUBSTRINGS = [
         "unregistered",
         "Torrent has been deleted",
@@ -545,6 +580,7 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
             if not has_unregistered_tag:
                 client.torrents_add_tags(tags='unregistered', torrent_hashes=torrent.hash)
                 metrics.count_action(instance.name, 'unregistered_tagged')
+                changes['tagged'] += 1
                 logger.info(f"Tagged '{torrent.name}' as unregistered on {instance.name}.")
                 log_entry = ActionLog(instance_id=instance.id, action=f"Tagged '{torrent.name}' as unregistered", details=f"Tracker status: {offending_msg}")
                 db.session.add(log_entry)
@@ -559,6 +595,7 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
             if has_unregistered_tag:
                 client.torrents_remove_tags(tags='unregistered', torrent_hashes=torrent.hash)
                 metrics.count_action(instance.name, 'unregistered_untagged')
+                changes['untagged'] += 1
                 logger.info(f"Removed 'unregistered' tag from '{torrent.name}' on {instance.name}.")
                 
                 # Reset share limits to global settings when unregistered tag is removed
@@ -573,24 +610,7 @@ def tag_unregistered_torrents_for_instance(instance, client, torrents):
                 
                 log_entry = ActionLog(instance_id=instance.id, action=f"Removed 'unregistered' tag from '{torrent.name}'", details="Tracker status is now normal. Share limits reset to global settings.")
                 db.session.add(log_entry)
-
-
-# Legacy job functions kept for backwards compatibility (can be removed later)
-def apply_rules_job():
-    """Legacy: Scheduled job to apply all defined rules to all instances."""
-    run_all_jobs()
-
-def tag_unregistered_torrents_job():
-    """Legacy: Scheduled job to tag unregistered torrents."""
-    run_all_jobs()
-
-def tag_torrents_with_no_hard_links_job():
-    """Legacy: Scheduled job to tag torrents with no hard links."""
-    run_all_jobs()
-
-def detect_orphaned_files_job():
-    """Legacy: Scheduled job to detect orphaned files."""
-    run_all_jobs()
+    return changes
 
 
 def _map_qbt_path_to_local(instance: Instance, qbt_path: str) -> Optional[str]:
@@ -705,10 +725,10 @@ def _find_orphaned_files(mapped_root: str, expected_paths: Set[str], expected_in
                 continue
     return orphans
 
-def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]]):
+def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]], result):
     """Optimized orphaned files detection using pre-fetched torrent data.
     
-    This version uses the instance_cache from run_all_jobs() instead of re-fetching torrents.
+    This version uses the pass's instance_cache instead of re-fetching torrents.
     """
     # Get instances with orphan scanning enabled and path mappings configured
     scan_enabled_instances = [
@@ -719,6 +739,8 @@ def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]
     if not scan_enabled_instances:
         logger.info("No instances with orphan scanning enabled")
         return
+    result.enabled = True
+    new_count = 0
 
     # Get ALL instances with path mappings for building expected paths
     all_mapped_instances = [
@@ -731,6 +753,7 @@ def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]
     for inst in all_mapped_instances:
         if inst.id not in instance_cache:
             logger.warning(f"No cached data for instance '{inst.name}'")
+            result.errors.append(f"'{inst.name}' could not be reached, so its files may be listed as orphaned.")
             continue
         try:
             cache = instance_cache[inst.id]
@@ -742,11 +765,13 @@ def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]
             global_expected_paths |= inst_paths
         except Exception as e:
             logger.error(f"Error collecting paths from instance '{inst.name}': {e}")
+            result.errors.append(f"'{inst.name}': {e}")
             continue
 
     logger.info(f"Total global expected paths: {len(global_expected_paths)}")
     if not global_expected_paths:
         logger.warning("No expected paths found across all instances")
+        result.errors = ['No torrent files found on the instances that could be reached, so nothing was scanned.']
         return
 
     global_expected_inodes = _collect_inodes(global_expected_paths)
@@ -792,6 +817,7 @@ def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]
                 
                 if new_orphans:
                     db.session.commit()
+                    new_count += len(new_orphans)
                     logger.info(f"Saved {len(new_orphans)} new orphaned files for instance '{instance.name}'")
             
             # Clean up entries for files that no longer exist or are no longer orphaned
@@ -804,6 +830,10 @@ def detect_orphaned_files_job_optimized(instance_cache: Dict[int, Dict[str, Any]
         except Exception as e:
             logging.error(f"An unexpected error occurred in detect_orphaned_files_job for instance '{instance.name}': {e}")
             db.session.rollback()
+            result.errors.append(f"'{instance.name}': {e}")
+
+    total = OrphanedFile.query.filter(OrphanedFile.instance_id.in_([i.id for i in scan_enabled_instances])).count()
+    result.summary = f"{new_count:,} new, {total:,} orphaned file{'' if total == 1 else 's'} in all."
     
     # Force garbage collection after processing large data structures
     global_expected_paths.clear()

@@ -19,7 +19,7 @@
     </tr>
     {% endmacro %}
 
-    {% set groups = [('Application', [('general', 'General', 'bi-sliders2'), ('notifications', 'Notifications', 'bi-bell'), ('trackers', 'Tracker seed times', 'bi-hourglass-split')]),
+    {% set groups = [('Application', [('general', 'General', 'bi-sliders2'), ('jobs', 'Jobs', 'bi-clock-history'), ('notifications', 'Notifications', 'bi-bell'), ('trackers', 'Tracker seed times', 'bi-hourglass-split')]),
                      ('System', [('logs', 'Logs', 'bi-journal-text'), ('danger', 'Danger zone', 'bi-exclamation-triangle')])] %}
     <div class="sectioned" data-sectioned="general">
         {{ section_nav(groups, 'Settings') }}
@@ -31,21 +31,54 @@
                     <div class="card">
                         <div class="card-header">
                             <h3 class="card-title">General</h3>
-                            <p class="card-description">Scheduler and caching.</p>
+                            <p class="card-description">Caching. How often automations run is set under <a href="#jobs">Jobs</a>.</p>
                         </div>
                         <div class="card-body">
                             <div class="row g-3">
-                                <div class="col-md-6">
-                                    <label for="scheduler_interval_minutes" class="form-label">Scheduler interval (minutes)</label>
-                                    <input type="number" class="form-control" id="scheduler_interval_minutes" name="scheduler_interval_minutes" value="{{ settings.scheduler_interval_minutes }}" min="1" required>
-                                    <div class="form-text">How often automations and rules run. Restart required.</div>
-                                </div>
                                 <div class="col-md-6">
                                     <label for="cache_duration_minutes" class="form-label">Cache TTL (minutes)</label>
                                     <input type="number" class="form-control" id="cache_duration_minutes" name="cache_duration_minutes" value="{{ settings.cache_duration_minutes }}" min="1" required>
                                     <div class="form-text">How long the list of trackers and tags is cached for the rule editor.</div>
                                 </div>
                             </div>
+                        </div>
+                    </div>
+                </section>
+
+                <section data-section-panel="jobs">
+                    <div class="card">
+                        <div class="card-header with-actions">
+                            <div>
+                                <h3 class="card-title">Jobs</h3>
+                                <p class="card-description">How often each job runs, and what it did last. Jobs that are due together run in this order. What they do, including Sonarr/Radarr upgrade checks, is turned on per instance, on the instance's page.</p>
+                            </div>
+                            <button type="button" class="btn btn-outline-secondary btn-sm text-nowrap" data-run-job="all"><i class="bi bi-play-fill"></i>Run all</button>
+                        </div>
+                        <div class="card-body">
+                            <div class="alert alert-danger" id="jobs-error" role="alert" hidden></div>
+                            {% for job in job_rows %}
+                            <div class="job-row" data-job="{{ job.key }}">
+                                <div class="job-info">
+                                    <div class="fw-medium">{{ job.name }}</div>
+                                    <div class="small text-muted">{{ job.description }}</div>
+                                </div>
+                                <div class="job-controls">
+                                    <span class="small text-muted">Every</span>
+                                    <div class="input-group input-group-sm job-interval">
+                                        <input type="number" class="form-control" name="job_interval_{{ job.key }}" value="{{ job.interval }}" min="1" max="{{ job.max_interval }}" required aria-label="{{ job.unit|capitalize }} between runs of {{ job.name }}">
+                                        <span class="input-group-text">{{ 'min' if job.unit == 'minutes' else 'h' }}</span>
+                                    </div>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm text-nowrap" data-run-job="{{ job.key }}" aria-label="Run {{ job.name }} now"><i class="bi bi-play-fill"></i>Run</button>
+                                </div>
+                                <div class="job-result small">
+                                    <span class="badge job-badge"></span>
+                                    <span class="job-message"></span>
+                                    <span class="log-time job-time"></span>
+                                    <span class="log-time job-next"></span>
+                                    <ul class="text-muted mb-0 ps-3 job-errors"></ul>
+                                </div>
+                            </div>
+                            {% endfor %}
                         </div>
                     </div>
                 </section>
@@ -181,7 +214,7 @@
                         <div class="setting-row">
                             <div>
                                 <div class="title">Restart application</div>
-                                <div class="desc">Restarts qPanel, e.g. to apply a new scheduler interval.</div>
+                                <div class="desc">Restarts qPanel.</div>
                             </div>
                             <form method="post" action="{{ url_for('restart') }}" onsubmit="return confirm('Restart the application?');">
                                 <button type="submit" class="btn btn-warning btn-sm"><i class="bi bi-arrow-clockwise"></i>Restart</button>
@@ -275,6 +308,100 @@
             settingsSections.addEventListener('section:change', e => loadTrackersOnce(e.detail));
             const shownSection = settingsSections.querySelector('[data-section-panel].active');
             if (shownSection) loadTrackersOnce(shownSection.dataset.sectionPanel);
+        })();
+
+        (function () {
+            const MAX_ERRORS = 5;
+            const errorBox = document.getElementById('jobs-error');
+            const runButtons = document.querySelectorAll('[data-run-job]');
+            const badges = {
+                running: ['bg-warning', 'Running'], queued: ['badge-outline', 'Queued'],
+                ok: ['bg-success', 'OK'], error: ['bg-danger', 'Problems'], off: ['badge-outline', 'Off'], never: ['badge-outline', 'Never ran'],
+            };
+            let rows = {{ job_rows|tojson }};
+            let pollTimer = null, shown = false;
+
+            function duration(seconds) {
+                const minutes = Math.round(seconds / 60);
+                if (minutes < 1) return 'less than a minute';
+                if (minutes < 60) return `${minutes} min`;
+                const hours = Math.floor(minutes / 60);
+                if (hours < 48) return `${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+                return `${Math.round(hours / 24)} days`;
+            }
+
+            function render() {
+                const now = Date.now() / 1000;
+                rows.forEach(function (job) {
+                    const row = document.querySelector(`.job-row[data-job="${job.key}"]`);
+                    if (!row) return;
+                    const result = job.result;
+                    const [badgeClass, label] = badges[job.activity || (result ? result.state : 'never')];
+                    const badge = row.querySelector('.job-badge');
+                    badge.className = `badge job-badge ${badgeClass}`;
+                    badge.textContent = label;
+                    const time = row.querySelector('.job-time');
+                    time.textContent = job.last_run ? `${duration(now - job.last_run)} ago${result && result.seconds !== undefined ? `, took ${result.seconds} s` : ''}` : '';
+                    time.title = job.last_run ? new Date(job.last_run * 1000).toLocaleString() : '';
+                    row.querySelector('.job-message').textContent = result ? result.message : '';
+                    const errors = result ? result.errors : [];
+                    const lines = errors.slice(0, MAX_ERRORS);
+                    if (errors.length > MAX_ERRORS) lines.push(`and ${errors.length - MAX_ERRORS} more, see the application log`);
+                    row.querySelector('.job-errors').replaceChildren(...lines.map(function (text) {
+                        const item = document.createElement('li');
+                        item.textContent = text;
+                        return item;
+                    }));
+                    const next = row.querySelector('.job-next');
+                    if (job.activity) next.textContent = '';
+                    else next.textContent = job.next_run && job.next_run > now ? `· next in ${duration(job.next_run - now)}` : '· due now';
+                    row.querySelector('[data-run-job]').disabled = Boolean(job.activity);
+                });
+            }
+
+            function showError(message) {
+                errorBox.textContent = message;
+                errorBox.hidden = !message;
+            }
+
+            // Often while something runs, so its result shows up; otherwise just to follow scheduled runs.
+            function schedulePoll() {
+                clearTimeout(pollTimer);
+                if (shown) pollTimer = setTimeout(poll, rows.some(job => job.activity) ? 2000 : 20000);
+            }
+
+            function poll() {
+                fetch("{{ url_for('job_status') }}")
+                    .then(response => response.json())
+                    .then(data => { rows = data.jobs; render(); })
+                    .catch(() => {})  // e.g. qPanel is restarting: try again later
+                    .finally(schedulePoll);
+            }
+
+            runButtons.forEach(button => button.addEventListener('click', function () {
+                button.disabled = true;
+                showError('');
+                fetch("{{ url_for('run_jobs_now') }}", {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ job: button.dataset.runJob }),
+                })
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.status === 'success') rows = data.jobs;
+                        else showError(data.message);
+                    })
+                    .catch(error => showError(`Could not start the job: ${error}`))
+                    .finally(() => { button.disabled = false; render(); schedulePoll(); });
+            }));
+
+            function sectionShown(section) {
+                const wasShown = shown;
+                shown = section === 'jobs';
+                if (shown && !wasShown) { render(); poll(); }
+                if (!shown) clearTimeout(pollTimer);
+            }
+            settingsSections.addEventListener('section:change', e => sectionShown(e.detail));
+            const active = settingsSections.querySelector('[data-section-panel].active');
+            if (active) sectionShown(active.dataset.sectionPanel);
         })();
 
         function testNotification(type) {

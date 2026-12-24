@@ -60,7 +60,7 @@ def record_rule_matches(instance_id, matches):
 
 
 class CycleTimer:
-    """Times the phases of a scheduler cycle: call lap(phase) after each phase and finish() at the end."""
+    """Times the phases of a scheduler cycle: call lap(phase) after each phase (it returns the seconds) and finish() at the end."""
 
     def __init__(self):
         self.started = self._last = time.monotonic()
@@ -68,12 +68,15 @@ class CycleTimer:
 
     def lap(self, phase):
         now = time.monotonic()
-        self.phases[phase] = now - self._last
+        seconds = self.phases[phase] = now - self._last
         self._last = now
+        return seconds
 
     def finish(self):
         with _lock:
-            _cycle.update(finished=time.time(), duration=time.monotonic() - self.started, phases=dict(self.phases))
+            # Jobs have their own intervals, so a cycle may not run all of them: keep the others' last durations.
+            _cycle.update(finished=time.time(), duration=time.monotonic() - self.started,
+                          phases={**_cycle.get('phases', {}), **self.phases})
 
 
 class _Families:
@@ -95,7 +98,7 @@ def _state_families(instances, orphans, statuses, arr_instances):
     upgrades = GaugeMetricFamily('qpanel_upgrades_available', 'Better releases found by the upgrade checks that are neither grabbed nor dismissed.', labels=['arr_instance'])
     last_run = GaugeMetricFamily('qpanel_scheduler_last_run_timestamp_seconds', 'When the last complete scheduler cycle finished (Unix time).')
     duration = GaugeMetricFamily('qpanel_scheduler_last_run_duration_seconds', 'How long the last complete scheduler cycle took.')
-    phases = GaugeMetricFamily('qpanel_scheduler_phase_duration_seconds', 'How long each phase of the last complete scheduler cycle took.', labels=['phase'])
+    phases = GaugeMetricFamily('qpanel_scheduler_phase_duration_seconds', 'How long each phase took in the last scheduler cycle that ran it.', labels=['phase'])
 
     with _lock:
         torrent_stats = dict(_torrent_stats)

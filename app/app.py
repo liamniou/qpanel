@@ -8,11 +8,12 @@ import os
 import re
 import threading
 from urllib.parse import urlparse
+import jobs
 import metrics
 import arr_client
 from qbt_client import get_client, get_all_torrents, status_client, forget_status_client
 from apscheduler.schedulers.background import BackgroundScheduler
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # --- PATHS ---
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -62,6 +63,8 @@ app = Flask(__name__)
 app.secret_key = 'supersecretkey'
 app.config['SQLALCHEMY_DATABASE_URI'] = f"sqlite:///{os.path.join(DATA_DIR, 'qpanel.db')}"
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+# SQLite blocks readers while a commit is written, which can take a while on a busy disk: wait rather than fail.
+app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'connect_args': {'timeout': 30}}
 # Cache-busting token for static assets so browsers pick up CSS changes after an upgrade.
 app.config['ASSET_VERSION'] = int(os.path.getmtime(os.path.join(BASE_DIR, 'static', 'css', 'style.css')))
 # Static URLs carry ASSET_VERSION, so browsers can keep the files instead of asking for them again on every page.
@@ -187,6 +190,12 @@ class ArrInstance(db.Model):
         if not self.upgrade_enabled or not self.upgrade_last_run:
             return None
         return self.upgrade_last_run + timedelta(hours=self.upgrade_settings()['interval_hours'])
+
+class JobState(db.Model):
+    """When a scheduler job (see jobs.py) last ran, and its result."""
+    job = db.Column(db.String(50), primary_key=True)
+    last_run = db.Column(db.DateTime)
+    last_result = db.Column(db.Text)  # JSON of JobResult.as_dict()
 
 class UpgradeCandidate(db.Model):
     """The best release an upgrade check found for a movie, or for a season of a series."""
@@ -394,7 +403,7 @@ def clear_telegram_messages():
         flash(f'Error clearing Telegram messages: {e}', 'danger')
     return redirect(url_for('index'))
 
-SETTINGS_SECTIONS = ('general', 'notifications', 'trackers')
+SETTINGS_SECTIONS = ('general', 'jobs', 'notifications', 'trackers')
 # qBittorrent parses seeding time limits as a 32-bit number of minutes and turns values it can't parse into 0.
 MAX_TRACKER_SEED_DAYS = 3650
 
@@ -426,11 +435,100 @@ def save_tracker_seed_times(seed_times):
             db.session.add(TrackerSeedTime(tracker=tracker, seed_time=minutes))
     db.session.commit()
 
+def _timestamp(utc):
+    return utc.replace(tzinfo=timezone.utc).timestamp() if utc else None
+
+def _upgrade_job_key(arr):
+    return f'upgrade-{arr.id}'
+
+def _upgrade_job_arrs():
+    """Sonarr/Radarr instances with upgrade checks turned on, which are listed as jobs too."""
+    return ArrInstance.query.filter_by(upgrade_enabled=True).order_by(ArrInstance.name).all()
+
+def _job_rows():
+    """The jobs for Settings → Jobs: the scheduler's, then the upgrade checks. Times are Unix times."""
+    import upgrade_search
+    rows = []
+    job_intervals = jobs.intervals(load_settings())
+    states = {row.job: row for row in JobState.query.all()}
+    for key, (name, description) in jobs.JOBS.items():
+        state = states.get(key)
+        last_run = state.last_run if state else None
+        rows.append({
+            'key': key, 'name': name, 'description': description,
+            'interval': job_intervals[key], 'unit': 'minutes', 'max_interval': jobs.MAX_INTERVAL_MINUTES,
+            'activity': jobs.queue.state(key),
+            'last_run': _timestamp(last_run),
+            'next_run': _timestamp(last_run + timedelta(minutes=job_intervals[key])) if last_run else None,
+            'result': json.loads(state.last_result) if state and state.last_result else None,
+        })
+    running = upgrade_search.running_ids()
+    for arr in _upgrade_job_arrs():
+        settings, last = arr.upgrade_settings(), arr.upgrade_last
+        rows.append({
+            'key': _upgrade_job_key(arr), 'name': f'Upgrade check: {arr.name}',
+            'description': f"Searches for better releases of {settings['count']} {arr.item_label}.",
+            'interval': settings['interval_hours'], 'unit': 'hours', 'max_interval': UPGRADE_MAX_INTERVAL_HOURS,
+            'activity': 'running' if arr.id in running else None,
+            'last_run': _timestamp(arr.upgrade_last_run),
+            'next_run': _timestamp(arr.upgrade_next_run),
+            'result': last and {'state': 'ok' if last['ok'] and not last['errors'] else 'error',
+                                'message': last['message'], 'errors': last['errors']},
+        })
+    return rows
+
+def _job_intervals_from_form():
+    """({scheduler job: minutes}, {arr instance: hours}) from Settings → Jobs; jobs that weren't submitted are left out."""
+    def interval(key, name, maximum, unit):
+        value = request.form.get(f'job_interval_{key}')
+        if value is None:
+            return None
+        try:
+            number = int(value)
+        except ValueError:
+            number = 0
+        if not 1 <= number <= maximum:
+            raise ValueError(f"The interval of '{name}' must be between 1 and {maximum:,} {unit}.")
+        return number
+
+    minutes = {key: interval(key, name, jobs.MAX_INTERVAL_MINUTES, 'minutes') for key, (name, _) in jobs.JOBS.items()}
+    hours = {arr: interval(_upgrade_job_key(arr), f'Upgrade check: {arr.name}', UPGRADE_MAX_INTERVAL_HOURS, 'hours')
+             for arr in _upgrade_job_arrs()}
+    return ({key: value for key, value in minutes.items() if value is not None},
+            {arr: value for arr, value in hours.items() if value is not None})
+
+@app.route('/api/jobs')
+def job_status():
+    return jsonify({'jobs': _job_rows()})
+
+@app.route('/api/jobs/run', methods=['POST'])
+def run_jobs_now():
+    """Starts one job ({"job": key}) or all of them ({"job": "all"}), including the upgrade checks that are turned on."""
+    import scheduler
+    import upgrade_search
+    key = (request.get_json(silent=True) or {}).get('job')
+    upgrade_checks = {_upgrade_job_key(arr): arr.id for arr in _upgrade_job_arrs()}
+    keys = [*jobs.JOBS, *upgrade_checks] if key == 'all' else [key]
+    if not all(k in jobs.JOBS or k in upgrade_checks for k in keys):
+        return jsonify({'status': 'error', 'message': f"Unknown job '{key}'."}), 404
+    scheduler_keys = [k for k in keys if k in jobs.JOBS]
+    if scheduler_keys:
+        scheduler.start_jobs(scheduler_keys)
+    for k in keys:
+        if k in upgrade_checks:
+            upgrade_search.start_check(upgrade_checks[k])
+    return jsonify({'status': 'success', 'jobs': _job_rows()})
+
 @app.route('/settings', methods=['GET', 'POST'])
 def settings():
     if request.method == 'POST':
         section = request.form.get('section')
         anchor = section if section in SETTINGS_SECTIONS else None
+        try:
+            job_intervals, upgrade_intervals = _job_intervals_from_form()
+        except ValueError as e:
+            flash(str(e), 'danger')
+            return redirect(url_for('settings', _anchor=anchor))
         if 'tracker_seed_times_form' in request.form:
             try:
                 seed_times = _tracker_seed_times_from_form()
@@ -438,9 +536,13 @@ def settings():
                 flash(str(e), 'danger')
                 return redirect(url_for('settings', _anchor=anchor))
             save_tracker_seed_times(seed_times)
+        for arr, hours in upgrade_intervals.items():
+            arr.upgrade_interval_hours = hours
+        db.session.commit()
         current_settings = load_settings()
         new_settings = {
-            'scheduler_interval_minutes': int(request.form['scheduler_interval_minutes']),
+            **current_settings,
+            'job_intervals': {**(current_settings.get('job_intervals') or {}), **job_intervals},
             'cache_duration_minutes': int(request.form['cache_duration_minutes']),
             'telegram_bot_token': request.form['telegram_bot_token'] if request.form['telegram_bot_token'] else current_settings.get('telegram_bot_token', ''),
             'telegram_chat_id': request.form['telegram_chat_id'],
@@ -449,7 +551,7 @@ def settings():
             'discord_notification_enabled': request.form.get('discord_notification_enabled') == 'on'
         }
         save_settings(new_settings)
-        flash('Settings saved successfully! Please restart the application for the new interval to take effect.', 'success')
+        flash('Settings saved.', 'success')
         return redirect(url_for('settings', _anchor=anchor))
 
     instance_filter = request.args.get('instance_id', type=int)
@@ -459,6 +561,7 @@ def settings():
     logs = logs_query.order_by(ActionLog.timestamp.desc()).paginate(
         page=request.args.get('page', 1, type=int), per_page=LOGS_PER_PAGE, error_out=False)
     return render_template('settings.html', settings=load_settings(),
+                           job_rows=_job_rows(),
                            tracker_seed_times=TrackerSeedTime.query.order_by(TrackerSeedTime.tracker).all(),
                            instances=Instance.query.order_by(Instance.name).all(),
                            instance_filter=instance_filter,
@@ -1329,17 +1432,18 @@ if __name__ == '__main__':
         db.create_all()
         ensure_schema()
     
-    settings = load_settings()
-    from scheduler import run_all_jobs
+    from scheduler import run_due_jobs
     # Running as __main__, the scheduler imports a second copy of this module; share its status cache.
     import app as app_module
     INSTANCE_STATUS_CACHE = app_module.INSTANCE_STATUS_CACHE
     scheduler = BackgroundScheduler()
 
-    interval_minutes = settings.get('scheduler_interval_minutes', 10)
-    
-    # Single unified job that fetches torrents once and runs all tasks
-    scheduler.add_job(func=run_all_jobs, trigger="interval", minutes=interval_minutes, next_run_time=datetime.now())
+    # Each job has its own interval (Settings → Jobs); this one runs those that are due, on a single fetch of the
+    # torrents. Two instances, as a tick during a long pass returns at once instead of being reported as missed.
+    # Statuses and torrent counts are only kept in memory, so they are always refreshed on start.
+    jobs.queue.request(['status'])
+    scheduler.add_job(func=run_due_jobs, trigger="interval", seconds=jobs.TICK_SECONDS, max_instances=2, coalesce=True,
+                      next_run_time=datetime.now())
 
     # Upgrade checks run on each arr instance's own interval; this job only looks for due ones.
     from upgrade_search import run_due_checks, TICK_MINUTES
