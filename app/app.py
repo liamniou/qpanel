@@ -753,6 +753,7 @@ UPGRADE_LIST_STATUSES = ('new', 'dismissed', 'grabbed')
 
 @app.route('/upgrades')
 def upgrades():
+    import upgrade_gain
     import upgrade_search
     arr_filter = request.args.get('arr_id', type=int)
     query = UpgradeCandidate.query
@@ -769,6 +770,7 @@ def upgrades():
                            arr_instances=ArrInstance.query.order_by(ArrInstance.name).all(),
                            arr_filter=arr_filter,
                            candidates=candidates,
+                           upgrade_gain=upgrade_gain,
                            found_size=found_size,
                            found_size_change=found_size - replaced_size,
                            running=upgrade_search.running_ids(),

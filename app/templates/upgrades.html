@@ -39,8 +39,10 @@
                     <div class="chip-row mt-1">
                         <span class="badge bg-success">{{ row.release_quality }}</span>
                         {% if row.release_episodes %}<span class="badge badge-outline">{{ row.release_episodes }}</span>{% endif %}
-                        <span class="badge badge-outline" title="Custom format score">score {{ score(row.release_score) }}{% if row.current_files and row.current_score is not none and row.release_score is not none %} ({{ signed_score(row.release_score - row.current_score) }}){% endif %}</span>
-                        <span class="badge badge-outline" title="Size">{{ size(row.release_size) }}{% if row.current_files and row.current_size and row.release_size %} ({{ signed_size(row.release_size - row.current_size) }}){% endif %}</span>
+                        {% set gain = upgrade_gain.significance(row) %}
+                        <span class="badge {{ 'badge-gain gain-' ~ gain.level if gain else 'badge-outline' }}" title="{{ gain.text if gain else 'Custom format score' }}">score {{ score(row.release_score) }}{% if row.current_files and row.current_score is not none and row.release_score is not none %} ({{ signed_score(row.release_score - row.current_score) }}){% endif %}</span>
+                        {% set smaller = upgrade_gain.is_smaller(row) %}
+                        <span class="badge {{ 'bg-success' if smaller else 'badge-outline' }}" title="{{ 'Smaller than the current ' ~ ('file' if row.current_files == 1 else 'files') if smaller else 'Size' }}">{{ size(row.release_size) }}{% if row.current_files and row.current_size and row.release_size %} ({{ signed_size(row.release_size - row.current_size) }}){% endif %}</span>
                         {% set indexer = (row.release_indexer or '?').replace(' (Prowlarr)', '') %}
                         {% if row.release_info_url %}
                             <a class="badge badge-outline text-decoration-none" href="{{ row.release_info_url }}" target="_blank" rel="noopener noreferrer" title="Open the release on the indexer">{{ indexer }}<i class="bi bi-box-arrow-up-right"></i></a>
@@ -99,7 +101,7 @@
                         <div>
                             <h3 class="card-title">Found</h3>
                             <p class="card-description">
-                                For each checked movie or season, the release its Sonarr/Radarr would grab right now. <strong>Grab</strong> sends it to the download client; the arr replaces the existing file once it's imported. Times are UTC.
+                                For each checked movie or season, the release its Sonarr/Radarr would grab right now. <strong>Grab</strong> sends it to the download client; the arr replaces the existing file once it's imported. The score goes from <span class="gain-text gain-1">yellow</span> (negligible gain, or the release you already have) to <span class="gain-text gain-5">green</span> (major); a green size is smaller than what it replaces. Times are UTC.
                                 {% if candidates.new %}
                                 <br>Grabbing all {{ candidates.new|length }} would download {{ size(found_size) }}, {{ size(found_size_change|abs) }} {{ 'more' if found_size_change >= 0 else 'less' }} than the files they replace.
                                 {% endif %}

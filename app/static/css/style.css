@@ -479,6 +479,13 @@ textarea.form-control { font-family: var(--font-mono); font-size: 0.8125rem; }
 .job-interval { width: 7.5rem; }
 .job-interval .input-group-text { background: transparent; border-color: var(--input); color: var(--muted-foreground); }
 .upgrade-table td { vertical-align: top; }
+.gain-1 { --gain: var(--warning); }
+.gain-2 { --gain: color-mix(in oklch, var(--success) 25%, var(--warning)); }
+.gain-3 { --gain: color-mix(in oklch, var(--success) 50%, var(--warning)); }
+.gain-4 { --gain: color-mix(in oklch, var(--success) 75%, var(--warning)); }
+.gain-5 { --gain: var(--success); }
+.gain-text { color: var(--gain); }
+.badge.badge-gain { background: color-mix(in oklch, var(--gain) 15%, transparent); color: var(--gain); border-color: color-mix(in oklch, var(--gain) 30%, transparent); }
 .upgrade-title { min-width: 10rem; }
 .upgrade-release { min-width: 14rem; }
 .upgrade-filter { max-width: 14rem; }
